@@ -74,5 +74,11 @@ Every iteration records, before implementation:
 11. ~~Manifest scanning for `pyproject.toml` (PEP 621 + Poetry) and
     Maven `pom.xml`.~~ Done 2026-12-26 (iteration 9; fixture recall
     0/6 → 6/6, clean fixtures 0 FP; Gradle/Pipfile/lockfiles remain).
-12. Manifest scanning for Gradle (`build.gradle`/`build.gradle.kts`)
-    and Pipfile; metric: same labeled-fixture recall/FP discipline.
+12. ~~Manifest scanning for Gradle (`build.gradle`/`build.gradle.kts`)
+    and Pipfile.~~ Done 2026-12-26 (iteration 10; fixture recall
+    0/7 → 7/7, clean fixtures 0 FP incl. project-name/comment traps;
+    version catalogs/lockfiles remain).
+13. Manifest scanning for Gradle version catalogs
+    (`gradle/libs.versions.toml`) and lockfiles (Pipfile.lock,
+    package-lock.json, Cargo.lock); metric: same labeled-fixture
+    recall/FP discipline, transitive deps labeled as such.
