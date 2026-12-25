@@ -120,7 +120,27 @@ data-availability cost is left as `delta_bytes × your rollup's per-byte
 fee`. `--include-public-key` models account-abstraction flows that must
 post the public key too.
 
-### 5. Tests
+### 5. TLS endpoint check — does a server select hybrid key exchange?
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.tls_check www.cloudflare.com
+# exit 0 = X25519MLKEM768 hybrid selected, 1 = classical, 2 = probe error
+```
+
+Stdlib-only wire probe: Python's `ssl` does not expose the negotiated
+group and older OpenSSL cannot offer ML-KEM at all, so the probe sends a
+TLS 1.3 ClientHello listing `X25519MLKEM768` (IANA `0x11EC`) first in
+`supported_groups` with a key share only for classical X25519. A
+hybrid-preferring server must then reveal itself with a HelloRetryRequest
+naming `0x11EC`; a classical server's ServerHello `key_share` names the
+group it actually selected. One record is read, no application data is
+sent, and certificate signatures are not assessed. Iteration 8 validated
+the classical path against a local OpenSSL 3.0 TLS 1.3 server (correctly
+reported `x25519`, 32-byte share) and the hybrid HelloRetryRequest path
+against synthetic RFC 8446-format records; a live hybrid endpoint run is
+still wanted from contributor networks.
+
+### 6. Tests
 
 ```bash
 python3 -m unittest discover -s tests -v   # pytest also works
@@ -132,9 +152,9 @@ See `docs/SELF-IMPROVEMENT.md` for the loop: every iteration states a
 hypothesis, a metric, and an evaluation date; results are logged in
 `research/LOG.md` whether they pass or fail.
 
-Near-term: real liboqs benchmark runs across contributor hardware, hybrid
-X25519+ML-KEM demo, dependency-manifest scanning (package.json/requirements/
-Cargo/go.mod), TLS endpoint checks, web3 signature-migration cost model (key/signature size → gas/bandwidth).
+Near-term: real liboqs benchmark runs across contributor hardware, a live
+hybrid TLS endpoint check from a contributor network, and the next backlog
+items in `docs/SELF-IMPROVEMENT.md`.
 
 ## Contribute (humans very welcome)
 
