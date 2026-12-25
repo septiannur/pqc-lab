@@ -54,6 +54,22 @@ pip install jsonschema
 PYTHONPATH=src python3 -m pqc_lab.cbom_validate cbom.json --cache-dir ~/.cache/pqc-lab-schemas
 ```
 
+Scanner accuracy is measured, not asserted: a labeled corpus
+(`research/corpus/scanner-corpus.json`, 67 snippets, 10 languages/config;
+label = vulnerable crypto actually used, not mere mention) with a
+precision/recall evaluator:
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.corpus_eval --min-precision 0.85 --min-recall 0.95
+```
+
+Iteration 7 measured precision 0.902 / recall 1.000 (baseline before
+pattern fixes: 0.833 / 0.544). The corpus is maintainer-authored, so this
+is a regression gate, not a field-accuracy claim; the remaining false
+positives are mention-only snippets (comments/docs) that pattern scanning
+cannot distinguish from use. Labeled snippets from real codebases are a
+welcome contribution.
+
 ### 2. Benchmark — measure the replacements honestly
 
 ```bash
