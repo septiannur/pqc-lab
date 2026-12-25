@@ -50,3 +50,44 @@ class TestManifests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPyprojectAndPom(unittest.TestCase):
+    """Iteration 9: pyproject.toml (PEP 621 + Poetry) and Maven pom.xml."""
+
+    def test_recall_pyproject_and_pom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "pyproject.toml").write_text(
+                '[project]\nname = "x"\n'
+                'dependencies = ["requests>=2", "cryptography>=42", "PyNaCl>=1.5"]\n'
+                '[project.optional-dependencies]\npqc = ["liboqs-python>=0.10"]\n'
+                '[tool.poetry.dependencies]\npython = "^3.11"\necdsa = "^0.19"\n',
+                encoding="utf-8")
+            Path(tmp, "pom.xml").write_text(
+                "<project><artifactId>my-app</artifactId><dependencies>\n"
+                "<dependency><groupId>org.bouncycastle</groupId>"
+                "<artifactId>bcprov-jdk18on</artifactId></dependency>\n"
+                "<dependency><groupId>org.bitcoinj</groupId>"
+                "<artifactId>bitcoinj-core</artifactId></dependency>\n"
+                "<dependency><groupId>com.google.guava</groupId>"
+                "<artifactId>guava</artifactId></dependency>\n"
+                "</dependencies></project>\n", encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 5, findings)  # cryptography, PyNaCl, ecdsa, bcprov, bitcoinj
+            self.assertEqual(len(info), 1)  # liboqs-python
+            self.assertEqual({f["file"] for f in findings}, {"pyproject.toml", "pom.xml"})
+
+    def test_clean_pyproject_and_pom_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "pyproject.toml").write_text(
+                '[project]\nname = "rsa-tools"\ndependencies = ["requests", "flask>=3"]\n',
+                encoding="utf-8")
+            # Project's own artifactId must not self-flag even if named like a lib.
+            Path(tmp, "pom.xml").write_text(
+                "<project><artifactId>bitcoinj-core</artifactId><dependencies>\n"
+                "<dependency><groupId>com.google.guava</groupId>"
+                "<artifactId>guava</artifactId></dependency>\n"
+                "</dependencies></project>\n", encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
