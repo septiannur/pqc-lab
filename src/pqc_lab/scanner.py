@@ -12,17 +12,23 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+# Pattern notes (iteration 7, corpus-measured): algorithm names routinely
+# appear glued to other identifiers (Ed25519PrivateKey, ed25519_dalek,
+# id_ed25519, SHA256withECDSA, RsaPrivateKey, createDiffieHellman), so a
+# trailing \b misses real usage; guards below block only digit/underscore
+# continuations that change meaning (rsa_count, sha10). X25519MLKEM768 is
+# the hybrid target state, not a classical-only finding.
 PATTERNS: list[tuple[str, str, str, re.Pattern[str]]] = [
     ("RSA", "high", "Replace key exchange/encryption with ML-KEM (FIPS 203); signatures with ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
-     re.compile(r"\b(RSA|rsa_(?:encrypt|sign|generate)|generate_private_key\s*\(.*rsa|PKCS1|OAEP)\b", re.I)),
+     re.compile(r"(?<![A-Za-z])(RSA|rsa_(?:encrypt|sign|generate)|generate_private_key\s*\(.*rsa|PKCS1|OAEP)(?![0-9_])", re.I)),
     ("ECDSA/secp256k1", "high", "Plan migration to ML-DSA/SLH-DSA signatures; consider hybrid ECDSA+ML-DSA during transition.",
-     re.compile(r"\b(ECDSA|secp256k1|secp256r1|prime256v1|P-256|P-384|elliptic\.|ec\.generate_private_key|signTypedData|personal_sign)\b", re.I)),
+     re.compile(r"(ECDSA|ecrecover|\b(?:secp256k1|secp256r1|secp384r1|secp521r1|prime256v1|P-256|P-384|P-521|elliptic\.|ec\.generate_private_key|signTypedData|personal_sign)\b)", re.I)),
     ("Ed25519", "high", "Ed25519 is broken by Shor's algorithm; plan ML-DSA/SLH-DSA migration for long-lived signatures.",
-     re.compile(r"\b(Ed25519|ed25519|EdDSA)\b")),
+     re.compile(r"(Ed25519|EdDSA)(?![0-9])", re.I)),
     ("Diffie-Hellman/ECDH", "high", "Use hybrid key exchange X25519+ML-KEM-768 (or ML-KEM alone where policy allows).",
-     re.compile(r"\b(DiffieHellman|diffie[-_ ]hellman|ECDH|X25519|Curve25519|createECDH)\b", re.I)),
+     re.compile(r"\b(DiffieHellman|diffie[-_ ]hellman|ECDH|ECDHE|X25519(?!MLKEM)|Curve25519|X448|Curve448|createECDH|createDiffieHellman|dh\.generate_parameters)(?![0-9])", re.I)),
     ("SHA-1/MD5 (legacy)", "medium", "Legacy hashes: migrate to SHA-256/SHA-3 family; quantum Grover impact is secondary to classical weakness.",
-     re.compile(r"\b(SHA1|SHA-1|MD5)\b")),
+     re.compile(r"\b(SHA1|SHA-1|MD5)(?![0-9])", re.I)),
 ]
 
 TEXT_SUFFIXES = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sol", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".sh"}
