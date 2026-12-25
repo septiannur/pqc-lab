@@ -9,5 +9,8 @@ description = "Post-quantum readiness scanner and honest PQC benchmarks"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 
+[project.optional-dependencies]
+validate = ["jsonschema>=4"]
+
 [tool.setuptools.packages.find]
 where = ["src"]

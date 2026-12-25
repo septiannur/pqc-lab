@@ -45,7 +45,14 @@ of materials, ECMA-424): one `cryptographic-asset` component per distinct
 algorithm, every finding preserved as an `evidence.occurrences` file/line
 entry, Shor-vulnerable families marked `nistQuantumSecurityLevel: 0`.
 Legacy-hash and generic library/PQC labels get no level claim — the scanner
-does not know the parameter set actually used.
+does not know the parameter set actually used. Validate any exported CBOM
+against the official CycloneDX 1.6 JSON schema (fetched from the CycloneDX
+specification repo, pinned by SHA-256 so upstream changes fail loudly):
+
+```bash
+pip install jsonschema
+PYTHONPATH=src python3 -m pqc_lab.cbom_validate cbom.json --cache-dir ~/.cache/pqc-lab-schemas
+```
 
 ### 2. Benchmark — measure the replacements honestly
 
