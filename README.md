@@ -25,7 +25,7 @@ today can be harvested and decrypted later. NIST standardized the replacements:
 ### 1. Scanner — find quantum-vulnerable crypto
 
 ```bash
-PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.json --md report.md
+PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.json --md report.md --cbom cbom.json
 ```
 
 Detects RSA, ECDSA/secp256k1, Ed25519, DH/ECDH (and legacy SHA-1/MD5)
@@ -39,6 +39,13 @@ It also scans dependency manifests (`requirements.txt`, `package.json`,
 typically provide; known PQC libraries (`liboqs-python`, `pqcrypto`,
 `@noble/post-quantum`) are reported as `info` findings with no score
 deduction. Library presence does not prove which algorithm is used.
+
+`--cbom` additionally exports a **CycloneDX 1.6 CBOM** (cryptographic bill
+of materials, ECMA-424): one `cryptographic-asset` component per distinct
+algorithm, every finding preserved as an `evidence.occurrences` file/line
+entry, Shor-vulnerable families marked `nistQuantumSecurityLevel: 0`.
+Legacy-hash and generic library/PQC labels get no level claim — the scanner
+does not know the parameter set actually used.
 
 ### 2. Benchmark — measure the replacements honestly
 
@@ -72,8 +79,7 @@ hypothesis, a metric, and an evaluation date; results are logged in
 
 Near-term: real liboqs benchmark runs across contributor hardware, hybrid
 X25519+ML-KEM demo, dependency-manifest scanning (package.json/requirements/
-Cargo/go.mod), CBOM (cryptographic bill of materials) export, TLS endpoint
-checks, web3 signature-migration cost model (key/signature size → gas/bandwidth).
+Cargo/go.mod), TLS endpoint checks, web3 signature-migration cost model (key/signature size → gas/bandwidth).
 
 ## Contribute (humans very welcome)
 
