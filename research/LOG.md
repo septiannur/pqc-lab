@@ -3,6 +3,25 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-25 — Iteration 3: CycloneDX CBOM export (backlog #5)
+- Hypothesis: exporting scan findings as a CycloneDX 1.6 CBOM (one
+  `cryptographic-asset` component per distinct algorithm, occurrences
+  preserved) makes the inventory consumable by existing SBOM/CBOM
+  tooling instead of only this repo's own JSON/Markdown.
+- Metric: component set exactly equals distinct algorithm labels in the
+  scan summary; total `evidence.occurrences` equals total findings;
+  Shor-vulnerable families carry `nistQuantumSecurityLevel: 0`, legacy/
+  generic labels carry no invented level; full test suite passes.
+- Evaluation: 2026-12-25, same run.
+- Result: PASS — `src/pqc_lab/cbom.py` + scanner `--cbom` flag; tests
+  8/8 (`tests/test_cbom.py` added). Example scan
+  (`examples/vulnerable-app`): 8 findings → 4 components (RSA pke,
+  ECDSA/secp256k1 signature, Ed25519 signature, DH/ECDH key-agree),
+  2 occurrences each, all level 0. Caveat: structure follows the
+  CycloneDX 1.6 CBOM shape (ECMA-424) as documented; not yet validated
+  against the official JSON schema in CI — that is a candidate next
+  iteration, and no schema-validation claim is made until then.
+
 ## 2026-12-25 — Iteration 2: real liboqs benchmark numbers (backlog #1)
 - Hypothesis: a minimal liboqs build (only ML-KEM-768, ML-DSA-65,
   SLH-DSA-SHA2-128s) installs on the maintainer VM fast enough to publish
