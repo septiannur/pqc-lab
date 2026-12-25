@@ -79,7 +79,25 @@ ML-KEM-768 alone, so going hybrid costs only 64 bytes over ML-KEM alone.
 The X25519 half is a pure-Python RFC 7748 reference: **not constant-time,
 measurement/demo only**, never for production traffic.
 
-### 4. Tests
+### 4. Web3 cost model — what PQC signatures cost on-chain
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.web3_cost --gas-price-gwei 5
+```
+
+Byte-exact migration cost vs ECDSA/secp256k1 (65-byte signature): ML-DSA-65
+(3309 B) adds +51,904 calldata gas/tx (51× the bytes), SLH-DSA-SHA2-128s
+(7856 B) +124,656 gas (121×). At low gas prices the per-tx delta is small
+(~0.00026 ETH at an illustrative 5 gwei for ML-DSA-65); the binding
+constraint is block capacity — signature calldata alone caps a 30M-gas
+block at ~566 ML-DSA-65 txs vs ~28,846 ECDSA txs. Gas/ETH prices are
+scenario parameters, never live claims; verification gas is not modeled
+(no ML-DSA/SLH-DSA precompile on Ethereum mainnet today), and L2
+data-availability cost is left as `delta_bytes × your rollup's per-byte
+fee`. `--include-public-key` models account-abstraction flows that must
+post the public key too.
+
+### 5. Tests
 
 ```bash
 python3 -m unittest discover -s tests -v   # pytest also works
