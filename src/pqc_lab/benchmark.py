@@ -33,29 +33,45 @@ def benchmark_oqs(iterations: int = 20) -> dict | None:
             with oqs.KeyEncapsulation(name) as kem:
                 pk = kem.generate_keypair()
                 ct, ss = kem.encap_secret(pk)
+                sk_holder = {}
+
+                def _keygen():
+                    with oqs.KeyEncapsulation(name) as k:
+                        sk_holder["pk"] = k.generate_keypair()
+                        sk_holder["sk"] = k.export_secret_key()
+
+                _keygen()
+                with oqs.KeyEncapsulation(name, sk_holder["sk"]) as kem2:
+                    ct2, ss2 = kem2.encap_secret(sk_holder["pk"])
+                    decap_ok = kem2.decap_secret(ct2) == ss2
                 results["algorithms"][name] = {
                     "type": "KEM",
                     "public_key_bytes": len(pk),
                     "ciphertext_bytes": len(ct),
                     "shared_secret_bytes": len(ss),
-                    "keygen_us": _timeit(lambda: oqs.KeyEncapsulation(name).generate_keypair(), iterations),
+                    "decap_ok": bool(decap_ok),
+                    "keygen_us": _timeit(_keygen, iterations),
+                    "encap_us": _timeit(lambda: oqs.KeyEncapsulation(name).encap_secret(pk), iterations),
                 }
             break
         except Exception as exc:  # build may not expose it
             results["algorithms"][name] = {"error": str(exc)}
     # Signatures
-    for name in ("ML-DSA-65", "Dilithium3", "SLH-DSA-SHA2-128s", "SPHINCS+-SHA2-128s-simple"):
+    for name in ("ML-DSA-65", "SLH_DSA_PURE_SHA2_128S", "SLH-DSA-SHA2-128s", "SPHINCS+-SHA2-128s-simple"):
         try:
             with oqs.Signature(name) as sig:
                 pk = sig.generate_keypair()
                 msg = b"pqc-lab benchmark message"
                 signature = sig.sign(msg)
                 ok = sig.verify(msg, signature, pk)
+                sig_iterations = 5 if "SLH" in name or "SPHINCS" in name else iterations
                 results["algorithms"][name] = {
                     "type": "signature",
                     "public_key_bytes": len(pk),
                     "signature_bytes": len(signature),
                     "verify_ok": bool(ok),
+                    "sign_us": _timeit(lambda: sig.sign(msg), sig_iterations),
+                    "verify_us": _timeit(lambda: sig.verify(msg, signature, pk), sig_iterations),
                 }
         except Exception as exc:
             results["algorithms"][name] = {"error": str(exc)}
@@ -77,8 +93,14 @@ def benchmark_stdlib(iterations: int = 2000) -> dict:
 
 INSTALL_PATH = """Install path for real PQC numbers (free, open source):
 1. Build liboqs (https://github.com/open-quantum-safe/liboqs) or use a distro package if available.
+   Minimal build (only the standardized algorithms benchmarked here, ~1 min
+   vs. tens of minutes for a full build on a small VM):
+     cmake -S . -B build -DCMAKE_INSTALL_PREFIX=$HOME/.local -DBUILD_SHARED_LIBS=ON \\
+       -DOQS_MINIMAL_BUILD="KEM_ml_kem_768;SIG_ml_dsa_65;SIG_slh_dsa_pure_sha2_128s"
+     cmake --build build --parallel 4 && cmake --install build
 2. pip install liboqs-python  (provides the `oqs` module)
-3. Re-run: python -m pqc_lab.benchmark
+3. Re-run: OQS_INSTALL_PATH=$HOME/.local python -m pqc_lab.benchmark
+   (Without OQS_INSTALL_PATH, importing `oqs` auto-builds the full liboqs.)
 Alternative pure-Python references for correctness (not performance): 
 - pqcrypto (PyPI) wheels for ML-KEM/ML-DSA on some platforms.
 Never report PQC timings from a machine where `oqs` was not actually imported.
