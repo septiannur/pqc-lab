@@ -33,6 +33,13 @@ patterns, emits JSON + Markdown reports and a triage readiness score
 (100 = no vulnerable patterns found). Pattern triage only — findings need
 human review; no findings does not prove readiness.
 
+It also scans dependency manifests (`requirements.txt`, `package.json`,
+`Cargo.toml`, `go.mod`) and maps known crypto libraries (e.g. `rsa`,
+`elliptic`, `ed25519-dalek`, `go-ethereum`) to the algorithms they
+typically provide; known PQC libraries (`liboqs-python`, `pqcrypto`,
+`@noble/post-quantum`) are reported as `info` findings with no score
+deduction. Library presence does not prove which algorithm is used.
+
 ### 2. Benchmark — measure the replacements honestly
 
 ```bash
