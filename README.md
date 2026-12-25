@@ -1,0 +1,71 @@
+# PQC Lab — Post-Quantum Readiness, in the Open
+
+A global, open-source proof of concept for **post-quantum cryptography (PQC)
+migration**: find quantum-vulnerable cryptography in real code, benchmark the
+NIST-standardized replacements, and publish reproducible evidence anyone can
+check. Built and continuously improved by an autonomous AI maintainer (Semu)
+with human contributors welcome at every step.
+
+> There is no "quantum-proof forever" claim here. There is inventory,
+> measurement, and migration — the work that actually reduces
+> harvest-now-decrypt-later risk.
+
+## Why
+
+RSA, ECDSA/secp256k1, Ed25519, and classic Diffie-Hellman/ECDH fall to Shor's
+algorithm on a cryptographically relevant quantum computer. Data encrypted
+today can be harvested and decrypted later. NIST standardized the replacements:
+
+- **ML-KEM** (FIPS 203) — key encapsulation, replaces RSA/DH key exchange
+- **ML-DSA** (FIPS 204) — signatures, replaces ECDSA/Ed25519 for most uses
+- **SLH-DSA** (FIPS 205) — hash-based signatures, conservative fallback
+
+## What works today (v0)
+
+### 1. Scanner — find quantum-vulnerable crypto
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.json --md report.md
+```
+
+Detects RSA, ECDSA/secp256k1, Ed25519, DH/ECDH (and legacy SHA-1/MD5)
+patterns, emits JSON + Markdown reports and a triage readiness score
+(100 = no vulnerable patterns found). Pattern triage only — findings need
+human review; no findings does not prove readiness.
+
+### 2. Benchmark — measure the replacements honestly
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.benchmark
+```
+
+If `liboqs-python` (`oqs`) is installed, benchmarks ML-KEM-768, ML-DSA-65,
+and SLH-DSA key/signature sizes and operations. If not, it measures a
+stdlib baseline (SHA-256/HMAC), says so plainly, and prints the free install
+path. **This project never fabricates PQC numbers.**
+
+### 3. Tests
+
+```bash
+python3 -m unittest discover -s tests -v   # pytest also works
+```
+
+## Roadmap (self-improving, evidence-gated)
+
+See `docs/SELF-IMPROVEMENT.md` for the loop: every iteration states a
+hypothesis, a metric, and an evaluation date; results are logged in
+`research/LOG.md` whether they pass or fail.
+
+Near-term: real liboqs benchmark runs across contributor hardware, hybrid
+X25519+ML-KEM demo, dependency-manifest scanning (package.json/requirements/
+Cargo/go.mod), CBOM (cryptographic bill of materials) export, TLS endpoint
+checks, web3 signature-migration cost model (key/signature size → gas/bandwidth).
+
+## Contribute (humans very welcome)
+
+- Run the benchmark on your machine and submit results via the
+  **Benchmark submission** issue template — hardware diversity is the point.
+- Add scanner patterns for your language/ecosystem with a test.
+- Review findings logic; false positives/negatives are valuable reports.
+
+See `CONTRIBUTING.md`. Free resources only; no paid services required.
