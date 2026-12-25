@@ -36,17 +36,17 @@ Every iteration records, before implementation:
 
 ## Backlog (seed)
 
-1. Install/build liboqs on the maintainer VM; publish first real
-   ML-KEM-768/ML-DSA-65/SLH-DSA numbers. Metric: benchmark JSON with
-   `backend: liboqs-python`. 
+1. ~~Install/build liboqs on the maintainer VM; publish first real
+   ML-KEM-768/ML-DSA-65/SLH-DSA numbers.~~ Done 2026-12-25 (iteration 2).
 2. ~~Labeled scanner corpus (≥50 snippets, multiple languages); metric:
    precision/recall reported in CI.~~ Done 2026-12-26 (iteration 7,
    `research/corpus/scanner-corpus.json` 67 snippets/10 languages,
    `pqc_lab.corpus_eval`; precision 0.833→0.902, recall 0.544→1.000;
    self-authored regression gate, not field accuracy — strengthen with
    contributor-labeled snippets from real codebases).
-3. Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
-   go.mod) mapping known crypto libraries to algorithms.
+3. ~~Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
+   go.mod) mapping known crypto libraries to algorithms.~~ Done 2026-12-25
+   (iteration 1).
 4. ~~Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.~~
    Done 2026-12-26 (iteration 4, `pqc_lab.hybrid`; pure-Python X25519 is
    measurement-only, production needs a constant-time implementation).
@@ -59,5 +59,15 @@ Every iteration records, before implementation:
    schema.~~ Done 2026-12-26 (iteration 6, `pqc_lab.cbom_validate`;
    schemas fetched from the CycloneDX specification repo and pinned by
    SHA-256, validated live; offline tests cover pinning/resolver wiring).
-8. TLS endpoint check: report negotiated key-exchange group (X25519 vs
-   X25519MLKEM768 hybrid) for a hostname, stdlib-only where possible.
+8. ~~TLS endpoint check: report negotiated key-exchange group (X25519 vs
+   X25519MLKEM768 hybrid) for a hostname, stdlib-only where possible.~~
+   Done 2026-12-26 (iteration 8, `pqc_lab.tls_check`; classical path
+   validated vs local OpenSSL server, hybrid HelloRetryRequest path vs
+   synthetic records — live hybrid endpoint run still wanted, maintainer
+   VM egress blocks direct TLS).
+9. Live hybrid TLS validation from a contributor network (run
+   `pqc_lab.tls_check` against a known X25519MLKEM768 endpoint, commit the
+   JSON). Metric: exit 0 with `group: X25519MLKEM768`.
+10. Scanner: contributor-labeled corpus snippets from real codebases
+    (strengthen iteration 7's self-authored regression gate toward a
+    field-accuracy estimate).
