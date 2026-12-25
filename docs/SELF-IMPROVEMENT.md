@@ -43,7 +43,9 @@ Every iteration records, before implementation:
    precision/recall reported in CI.
 3. Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
    go.mod) mapping known crypto libraries to algorithms.
-4. Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.
+4. ~~Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.~~
+   Done 2026-12-26 (iteration 4, `pqc_lab.hybrid`; pure-Python X25519 is
+   measurement-only, production needs a constant-time implementation).
 5. ~~CBOM export (CycloneDX cryptographic assets) from scan reports.~~ Done 2026-12-25 (iteration 3, `--cbom`).
 6. Web3 migration cost model: ML-DSA signature size → calldata/gas delta
    vs ECDSA for common L1/L2 fee regimes.
