@@ -40,6 +40,8 @@ class Finding:
 
 
 def scan(root: str | Path) -> dict:
+    from .manifests import scan_manifests
+
     root = Path(root)
     findings: list[Finding] = []
     files_scanned = 0
@@ -57,18 +59,23 @@ def scan(root: str | Path) -> dict:
             for algo, sev, rec, pat in PATTERNS:
                 if pat.search(line):
                     findings.append(Finding(algo, sev, str(path.relative_to(root)), lineno, line.strip()[:160], rec))
-    high = sum(1 for f in findings if f.severity == "high")
-    medium = sum(1 for f in findings if f.severity == "medium")
+    manifest_findings = scan_manifests(root)
+    all_findings = [asdict(f) for f in findings] + manifest_findings
+    high = sum(1 for f in all_findings if f["severity"] == "high")
+    medium = sum(1 for f in all_findings if f["severity"] == "medium")
+    info = sum(1 for f in all_findings if f["severity"] == "info")
     # Readiness score: 100 = no vulnerable patterns found (triage only).
+    # Info findings (PQC libraries present) do not deduct.
     score = max(0, 100 - high * 12 - medium * 4)
     by_algo: dict[str, int] = {}
-    for f in findings:
-        by_algo[f.algorithm] = by_algo.get(f.algorithm, 0) + 1
+    for f in all_findings:
+        by_algo[f["algorithm"]] = by_algo.get(f["algorithm"], 0) + 1
     return {
         "target": str(root),
         "files_scanned": files_scanned,
-        "findings": [asdict(f) for f in findings],
-        "summary": {"total": len(findings), "high": high, "medium": medium, "by_algorithm": by_algo},
+        "findings": all_findings,
+        "summary": {"total": len(all_findings), "high": high, "medium": medium, "info": info,
+                    "manifest_findings": len(manifest_findings), "by_algorithm": by_algo},
         "readiness_score": score,
         "caveat": "Pattern triage only. No findings does not prove post-quantum readiness; findings require human review of context, key lifetimes, and harvest-now-decrypt-later exposure.",
     }
