@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 10: Gradle + Pipfile manifest scanning (backlog #12)
+- Hypothesis: Java/Kotlin projects on Gradle (`build.gradle` /
+  `build.gradle.kts`) and Python projects on Pipfile are invisible to
+  manifest scanning, so known crypto dependencies there produce zero
+  findings (same gap iteration 9 closed for pyproject/pom).
+- Metric: labeled fixture recall before vs after (6 vulnerable/medium +
+  1 PQC-info deps across Groovy DSL, Kotlin DSL, and Pipfile), 0 false
+  positives on clean fixtures incl. a project named like a library and
+  commented-out dependencies; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/7 findings on the fixture, after: 7/7
+  (Groovy `bcprov-jdk18on` medium + map-notation `bitcoinj-core` high,
+  Kotlin `bcpkix-jdk18on` medium + `curve25519-java` high, Pipfile
+  `cryptography` medium + `pynacl` high + `liboqs-python` info;
+  `guava`/`requests`/`flask` clean), suite 33/33.
+  `src/pqc_lab/manifests.py`: Gradle matched on the artifact segment of
+  `'group:artifact[:version]'` coordinates and on map notation only
+  when `group:` is on the same line (so `rootProject.name =
+  'bitcoinj-core'` never self-flags — caught by the clean fixture on
+  first run); `//` and `/* */` comments ignored. Pipfile parsed as
+  TOML `[packages]`/`[dev-packages]` with a section-scoped regex
+  fallback for malformed TOML. Caveats unchanged: library presence ≠
+  algorithm used; Gradle version catalogs (`libs.versions.toml`),
+  `settings.gradle` plugin deps, and lockfiles (Pipfile.lock,
+  package-lock, Cargo.lock, go.sum) still unparsed — candidate future
+  iteration, not claimed here.
+
 ## 2026-12-26 — Iteration 9: pyproject.toml + Maven pom.xml manifest scanning (new backlog #11)
 - Hypothesis: Python projects that moved to PEP 621 `pyproject.toml` and
   Java projects on Maven `pom.xml` are invisible to manifest scanning
