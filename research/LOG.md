@@ -3,6 +3,29 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 4: hybrid X25519+ML-KEM-768 demo (backlog #4)
+- Hypothesis: a hybrid handshake demo (X25519 + ML-KEM-768 combined via
+  HKDF-SHA256 with transcript binding and an HMAC key-confirmation tag)
+  gives migration planners the concrete byte/latency cost of going hybrid,
+  and detects tampering with either component as a key mismatch.
+- Metric: both sides derive the identical session key with real liboqs
+  ML-KEM-768; confirmation tag verifies; tampering either shared secret or
+  the transcript changes the key; X25519 matches the RFC 7748 test vector;
+  full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — `src/pqc_lab/hybrid.py` + `tests/test_hybrid.py`, suite
+  13/13. Handshake bytes: client→server 1216 (32 X25519 + 1184 ML-KEM pk),
+  server→client 1120 (32 + 1088 ct), total 2336 vs 64 classical X25519 and
+  2272 ML-KEM alone — hybrid costs only 64 bytes over ML-KEM alone.
+  Measured (`research/benchmarks/2026-12-26-hybrid-maintainer-vm.json`):
+  keys_match + confirmation_ok true with liboqs; ~9.5 ms/handshake, but
+  that is dominated by four pure-Python X25519 operations (~2.2 ms each) —
+  the X25519 here is an RFC 7748 reference implementation, explicitly NOT
+  constant-time and not for production; ML-KEM-768 ops in liboqs are tens
+  of microseconds (iteration 2). A production hybrid needs a vetted
+  constant-time X25519 (e.g. OpenSSL/`cryptography`) — stated in code and
+  output, not hidden.
+
 ## 2026-12-25 — Iteration 3: CycloneDX CBOM export (backlog #5)
 - Hypothesis: exporting scan findings as a CycloneDX 1.6 CBOM (one
   `cryptographic-asset` component per distinct algorithm, occurrences
