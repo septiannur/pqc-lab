@@ -39,8 +39,12 @@ Every iteration records, before implementation:
 1. Install/build liboqs on the maintainer VM; publish first real
    ML-KEM-768/ML-DSA-65/SLH-DSA numbers. Metric: benchmark JSON with
    `backend: liboqs-python`. 
-2. Labeled scanner corpus (≥50 snippets, multiple languages); metric:
-   precision/recall reported in CI.
+2. ~~Labeled scanner corpus (≥50 snippets, multiple languages); metric:
+   precision/recall reported in CI.~~ Done 2026-12-26 (iteration 7,
+   `research/corpus/scanner-corpus.json` 67 snippets/10 languages,
+   `pqc_lab.corpus_eval`; precision 0.833→0.902, recall 0.544→1.000;
+   self-authored regression gate, not field accuracy — strengthen with
+   contributor-labeled snippets from real codebases).
 3. Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
    go.mod) mapping known crypto libraries to algorithms.
 4. ~~Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.~~
