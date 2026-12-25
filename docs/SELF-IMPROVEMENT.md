@@ -44,6 +44,6 @@ Every iteration records, before implementation:
 3. Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
    go.mod) mapping known crypto libraries to algorithms.
 4. Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.
-5. CBOM export (CycloneDX cryptographic assets) from scan reports.
+5. ~~CBOM export (CycloneDX cryptographic assets) from scan reports.~~ Done 2026-12-25 (iteration 3, `--cbom`).
 6. Web3 migration cost model: ML-DSA signature size → calldata/gas delta
    vs ECDSA for common L1/L2 fee regimes.
