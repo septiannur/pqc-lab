@@ -1,7 +1,7 @@
 """Dependency-manifest scanning for known cryptography libraries.
 
-Maps well-known crypto packages in requirements.txt, package.json,
-Cargo.toml, and go.mod to the quantum-vulnerable (or post-quantum)
+Maps well-known crypto packages in requirements.txt, pyproject.toml,
+package.json, Cargo.toml, go.mod, and Maven pom.xml to the quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
 does not prove post-quantum readiness (stdlib crypto is invisible here).
@@ -44,6 +44,12 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "github.com/btcsuite/btcd": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
     "golang.org/x/crypto": ("Ed25519/X25519 (library)", "medium", "Audit which packages are imported; Go stdlib offers ML-KEM (crypto/mlkem) in recent versions."),
     "filippo.io/edwards25519": ("Ed25519/X25519", "high", "Ed25519/X25519 fall to Shor; plan ML-DSA + hybrid key exchange."),
+    # Maven artifacts (artifactId)
+    "bcprov-jdk18on": ("RSA/ECDSA/Ed25519 (library)", "medium", "Bouncy Castle: audit which algorithms are used; it also ships ML-KEM/ML-DSA in recent versions."),
+    "bcprov-jdk15on": ("RSA/ECDSA/Ed25519 (library)", "medium", "Bouncy Castle (old): audit algorithms; upgrade for ML-KEM/ML-DSA support."),
+    "bcpkix-jdk18on": ("RSA/ECDSA (library)", "medium", "Bouncy Castle PKIX: audit certificate/signature algorithms; plan ML-DSA migration."),
+    "bitcoinj-core": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "curve25519-java": ("Ed25519/X25519", "high", "Ed25519/X25519 fall to Shor; plan ML-DSA + hybrid X25519+ML-KEM-768."),
     # Post-quantum libraries (positive signal, no score deduction)
     "liboqs-python": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
     "pqcrypto": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
@@ -52,7 +58,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "package.json", "cargo.toml", "go.mod"}
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod", "pom.xml"}
 
 
 def _norm(name: str) -> str:
@@ -142,11 +148,67 @@ def _parse_go_mod(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _line_of(lines: list[str], needle: str) -> int:
+    return next((i for i, l in enumerate(lines, 1) if needle.lower() in l.lower()), 1)
+
+
+def _parse_pyproject(text: str, rel: str) -> list[dict]:
+    """PEP 621 [project] dependencies/optional-dependencies + Poetry deps."""
+    names: list[str] = []
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        project = data.get("project") or {}
+        for dep in project.get("dependencies") or []:
+            names.append(re.split(r"[\[<>=!~;\s]", str(dep), 1)[0])
+        for group in (project.get("optional-dependencies") or {}).values():
+            for dep in group or []:
+                names.append(re.split(r"[\[<>=!~;\s]", str(dep), 1)[0])
+        poetry = ((data.get("tool") or {}).get("poetry") or {})
+        for section in [poetry.get("dependencies") or {}] + [
+                (g or {}).get("dependencies") or {}
+                for g in (poetry.get("group") or {}).values()]:
+            names.extend(k for k in section if k.lower() != "python")
+    else:  # Python <3.11 / malformed TOML: quoted requirement strings only
+        names = [re.split(r"[\[<>=!~;\s]", m, 1)[0]
+                 for m in re.findall(r'"([A-Za-z0-9_.-]+(?:\[[^]]*\])?\s*[<>=!~][^"]*)"', text)]
+    lines = text.splitlines()
+    out, seen = [], set()
+    for name in names:
+        if _norm(name) in seen:
+            continue
+        seen.add(_norm(name))
+        f = _finding(name, rel, _line_of(lines, name))
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_pom_xml(text: str, rel: str) -> list[dict]:
+    """Maven pom.xml: match on <artifactId> (groupId shown in snippet)."""
+    lines = text.splitlines()
+    out = []
+    for m in re.finditer(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", text):
+        artifact = m.group(1)
+        # Skip the project's own artifactId (first one, outside <dependencies>)
+        if "<dependencies>" not in text[:m.start()] and "<dependencyManagement>" not in text[:m.start()]:
+            continue
+        f = _finding(artifact, rel, _line_of(lines, artifact))
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
     "cargo.toml": _parse_cargo_toml,
     "go.mod": _parse_go_mod,
+    "pyproject.toml": _parse_pyproject,
+    "pom.xml": _parse_pom_xml,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
