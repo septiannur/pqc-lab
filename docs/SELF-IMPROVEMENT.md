@@ -71,3 +71,8 @@ Every iteration records, before implementation:
 10. Scanner: contributor-labeled corpus snippets from real codebases
     (strengthen iteration 7's self-authored regression gate toward a
     field-accuracy estimate).
+11. ~~Manifest scanning for `pyproject.toml` (PEP 621 + Poetry) and
+    Maven `pom.xml`.~~ Done 2026-12-26 (iteration 9; fixture recall
+    0/6 → 6/6, clean fixtures 0 FP; Gradle/Pipfile/lockfiles remain).
+12. Manifest scanning for Gradle (`build.gradle`/`build.gradle.kts`)
+    and Pipfile; metric: same labeled-fixture recall/FP discipline.
