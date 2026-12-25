@@ -1,0 +1,105 @@
+{
+  "model": "signature bytes -> Ethereum calldata gas delta vs ECDSA-secp256k1",
+  "assumptions": {
+    "gas_price_gwei": 5.0,
+    "eth_price_usd": null,
+    "zero_fraction": 0.0,
+    "block_gas_limit": 30000000,
+    "include_public_key": false,
+    "calldata_gas_per_nonzero_byte": 16,
+    "calldata_gas_per_zero_byte": 4
+  },
+  "excluded": [
+    "intrinsic transaction gas (21000) \u2014 identical for all schemes",
+    "signature verification gas \u2014 no ML-DSA/SLH-DSA precompile on Ethereum mainnet today; software-verify cost is implementation-specific and is not modeled rather than invented",
+    "L2 data-availability pricing \u2014 regime-specific; multiply delta_bytes by your rollup's per-byte DA fee",
+    "live fee claims \u2014 gas/ETH prices are scenario parameters"
+  ],
+  "baseline": "ECDSA-secp256k1",
+  "schemes": {
+    "ECDSA-secp256k1": {
+      "sig_bytes": 65,
+      "pk_bytes": 33,
+      "quantum_vulnerable": true,
+      "posted_bytes": 65,
+      "calldata_gas": 1040.0,
+      "delta_bytes_vs_ecdsa": 0,
+      "delta_gas_vs_ecdsa": 0.0,
+      "size_multiple_vs_ecdsa": 1.0,
+      "delta_cost_eth": 0.0,
+      "max_txs_per_block_calldata_only": 28846
+    },
+    "Ed25519": {
+      "sig_bytes": 64,
+      "pk_bytes": 32,
+      "quantum_vulnerable": true,
+      "posted_bytes": 64,
+      "calldata_gas": 1024.0,
+      "delta_bytes_vs_ecdsa": -1,
+      "delta_gas_vs_ecdsa": -16.0,
+      "size_multiple_vs_ecdsa": 0.98,
+      "delta_cost_eth": -8e-08,
+      "max_txs_per_block_calldata_only": 29296
+    },
+    "ML-DSA-44": {
+      "sig_bytes": 2420,
+      "pk_bytes": 1312,
+      "quantum_vulnerable": false,
+      "posted_bytes": 2420,
+      "calldata_gas": 38720.0,
+      "delta_bytes_vs_ecdsa": 2355,
+      "delta_gas_vs_ecdsa": 37680.0,
+      "size_multiple_vs_ecdsa": 37.23,
+      "delta_cost_eth": 0.0001884,
+      "max_txs_per_block_calldata_only": 774
+    },
+    "ML-DSA-65": {
+      "sig_bytes": 3309,
+      "pk_bytes": 1952,
+      "quantum_vulnerable": false,
+      "posted_bytes": 3309,
+      "calldata_gas": 52944.0,
+      "delta_bytes_vs_ecdsa": 3244,
+      "delta_gas_vs_ecdsa": 51904.0,
+      "size_multiple_vs_ecdsa": 50.91,
+      "delta_cost_eth": 0.00025952,
+      "max_txs_per_block_calldata_only": 566
+    },
+    "ML-DSA-87": {
+      "sig_bytes": 4627,
+      "pk_bytes": 2592,
+      "quantum_vulnerable": false,
+      "posted_bytes": 4627,
+      "calldata_gas": 74032.0,
+      "delta_bytes_vs_ecdsa": 4562,
+      "delta_gas_vs_ecdsa": 72992.0,
+      "size_multiple_vs_ecdsa": 71.18,
+      "delta_cost_eth": 0.00036496,
+      "max_txs_per_block_calldata_only": 405
+    },
+    "SLH-DSA-SHA2-128s": {
+      "sig_bytes": 7856,
+      "pk_bytes": 32,
+      "quantum_vulnerable": false,
+      "posted_bytes": 7856,
+      "calldata_gas": 125696.0,
+      "delta_bytes_vs_ecdsa": 7791,
+      "delta_gas_vs_ecdsa": 124656.0,
+      "size_multiple_vs_ecdsa": 120.86,
+      "delta_cost_eth": 0.00062328,
+      "max_txs_per_block_calldata_only": 238
+    },
+    "SLH-DSA-SHA2-128f": {
+      "sig_bytes": 17088,
+      "pk_bytes": 32,
+      "quantum_vulnerable": false,
+      "posted_bytes": 17088,
+      "calldata_gas": 273408.0,
+      "delta_bytes_vs_ecdsa": 17023,
+      "delta_gas_vs_ecdsa": 272368.0,
+      "size_multiple_vs_ecdsa": 262.89,
+      "delta_cost_eth": 0.00136184,
+      "max_txs_per_block_calldata_only": 109
+    }
+  }
+}

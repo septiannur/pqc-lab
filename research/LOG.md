@@ -3,6 +3,32 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 5: Web3 signature-migration cost model (backlog #6)
+- Hypothesis: a byte-exact cost model (FIPS signature sizes → Ethereum
+  calldata gas delta vs ECDSA/secp256k1) gives Web3 migration planners the
+  concrete per-transaction price of PQC signatures, with scenario fee
+  parameters instead of invented live prices.
+- Metric: delta arithmetic exact against the 16/4 gas-per-byte schedule;
+  ML-DSA-65/SLH-DSA-SHA2-128s sizes match this repo's liboqs benchmark;
+  exclusions (verification gas — no mainnet precompile exists — L2 DA
+  pricing, live fees) stated in every report; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — `src/pqc_lab/web3_cost.py` + `tests/test_web3_cost.py`,
+  suite 18/18; sample output `research/2026-12-26-web3-cost-model.json`.
+  Signature-only delta vs 65-byte ECDSA: ML-DSA-44 +37,680 gas (37× size),
+  ML-DSA-65 +51,904 gas (51×), ML-DSA-87 +72,992 gas (71×),
+  SLH-DSA-SHA2-128s +124,656 gas (121×), SLH-DSA-SHA2-128f +272,368 gas
+  (263×). At an illustrative 5 gwei that is ~0.00026 ETH/tx extra for
+  ML-DSA-65 — small per tx at low gas, but the capacity bound is the real
+  story: signature calldata alone caps a 30M-gas block at ~566 ML-DSA-65
+  txs vs ~28,846 ECDSA txs. `--include-public-key` models account-
+  abstraction flows that must post the key (ML-DSA-65 then posts 5,261 B;
+  SLH-DSA's 32-byte key grows least). Verification gas deliberately not
+  modeled: no ML-DSA/SLH-DSA precompile on Ethereum mainnet today.
+- Maintainer note: the test suite hangs >3 min if `OQS_INSTALL_PATH` is
+  unset (liboqs-python starts its auto-build on import); run tests with
+  `OQS_INSTALL_PATH=$HOME/.local` on this VM. Suite then passes in ~6 s.
+
 ## 2026-12-26 — Iteration 4: hybrid X25519+ML-KEM-768 demo (backlog #4)
 - Hypothesis: a hybrid handshake demo (X25519 + ML-KEM-768 combined via
   HKDF-SHA256 with transcript binding and an HMAC key-confirmation tag)
