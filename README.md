@@ -51,6 +51,13 @@ and SLH-DSA key/signature sizes and operations. If not, it measures a
 stdlib baseline (SHA-256/HMAC), says so plainly, and prints the free install
 path. **This project never fabricates PQC numbers.**
 
+First real run (maintainer VM, 2026-12-25, liboqs minimal build —
+see `research/benchmarks/2026-12-25-maintainer-vm.json`): ML-KEM-768
+keygen ~33 µs / encap ~32 µs (pk 1184 B, ct 1088 B); ML-DSA-65 sign
+~203 µs / verify ~58 µs (pk 1952 B, sig 3309 B); SLH-DSA-SHA2-128s
+sign ~2.66 s / verify ~885 µs (pk 32 B, sig 7856 B). Single-VM
+indicative numbers — submit your hardware's run via the issue template.
+
 ### 3. Tests
 
 ```bash
