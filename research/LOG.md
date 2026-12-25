@@ -3,6 +3,32 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 6: CBOM validation vs official CycloneDX 1.6 schema (backlog #7)
+- Hypothesis: validating exported CBOMs against the official CycloneDX 1.6
+  JSON schema (not just this repo's own structural tests) proves the export
+  is consumable by real SBOM/CBOM tooling, and pinning the schema bytes by
+  SHA-256 keeps that proof reproducible instead of silently drifting.
+- Metric: example-app and self-scan CBOMs validate with 0 errors against
+  the official schema; a deliberately corrupted CBOM (invalid `primitive`
+  enum) is rejected; tampered schema bytes are rejected by the pin; full
+  test suite passes offline.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — `src/pqc_lab/cbom_validate.py`
+  (`python3 -m pqc_lab.cbom_validate cbom.json [--cache-dir DIR]`, exit
+  0/1/2), suite 21/21. Schemas fetched from the CycloneDX specification
+  repo (`schema/bom-1.6.schema.json` 262,666 B, SHA-256
+  `18f57f74…b37d`, plus its `spdx.schema.json` / `jsf-0.82.schema.json`
+  $ref targets, all pinned; cyclonedx.org direct fetch returned 403, the
+  specification repo is the same official source). The iteration-3 export
+  needed no fixes: `research/2026-12-26-example-cbom.json` (4 components)
+  and a self-scan CBOM (5 components) both VALID, corrupted copy INVALID
+  with the exact enum error. Honest scope: offline unit tests use a tiny
+  stand-in schema to prove pinning/resolver wiring without network; the
+  official-schema claim rests on the live CLI runs recorded here, and
+  anyone can re-run them — a changed upstream schema fails the pin loudly
+  rather than passing against unrecorded bytes. `jsonschema` is an
+  optional dependency (`pqc-lab[validate]`), not required for scanning.
+
 ## 2026-12-26 — Iteration 5: Web3 signature-migration cost model (backlog #6)
 - Hypothesis: a byte-exact cost model (FIPS signature sizes → Ethereum
   calldata gas delta vs ECDSA/secp256k1) gives Web3 migration planners the

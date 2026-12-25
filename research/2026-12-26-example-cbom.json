@@ -1,0 +1,205 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:28f55d5f-a4b4-49ad-aebc-e07819f71d9a",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-26T02:04:56+07:00",
+    "component": {
+      "type": "application",
+      "bom-ref": "pqc-lab/scan-target",
+      "name": "examples/vulnerable-app"
+    },
+    "properties": [
+      {
+        "name": "pqc-lab:readiness-score",
+        "value": "4"
+      },
+      {
+        "name": "pqc-lab:caveat",
+        "value": "Pattern triage only. No findings does not prove post-quantum readiness; findings require human review of context, key lifetimes, and harvest-now-decrypt-later exposure."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/diffie-hellman-ecdh",
+      "name": "Diffie-Hellman/ECDH",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "app.py",
+            "line": 3
+          },
+          {
+            "location": "app.py",
+            "line": 5
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:severity",
+          "value": "high"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:occurrences",
+          "value": "2"
+        },
+        {
+          "name": "pqc-lab:recommendation",
+          "value": "Use hybrid key exchange X25519+ML-KEM-768 (or ML-KEM alone where policy allows)."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa-secp256k1",
+      "name": "ECDSA/secp256k1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "app.py",
+            "line": 2
+          },
+          {
+            "location": "app.py",
+            "line": 5
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:severity",
+          "value": "high"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:occurrences",
+          "value": "2"
+        },
+        {
+          "name": "pqc-lab:recommendation",
+          "value": "Plan migration to ML-DSA/SLH-DSA signatures; consider hybrid ECDSA+ML-DSA during transition."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ed25519",
+      "name": "Ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "app.py",
+            "line": 2
+          },
+          {
+            "location": "app.py",
+            "line": 5
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:severity",
+          "value": "high"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:occurrences",
+          "value": "2"
+        },
+        {
+          "name": "pqc-lab:recommendation",
+          "value": "Ed25519 is broken by Shor's algorithm; plan ML-DSA/SLH-DSA migration for long-lived signatures."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsa",
+      "name": "RSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "pke",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "app.py",
+            "line": 2
+          },
+          {
+            "location": "app.py",
+            "line": 5
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:severity",
+          "value": "high"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:occurrences",
+          "value": "2"
+        },
+        {
+          "name": "pqc-lab:recommendation",
+          "value": "Replace key exchange/encryption with ML-KEM (FIPS 203); signatures with ML-DSA (FIPS 204) or SLH-DSA (FIPS 205)."
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pqc-lab/scan-target",
+      "dependsOn": [
+        "crypto/algorithm/diffie-hellman-ecdh",
+        "crypto/algorithm/ecdsa-secp256k1",
+        "crypto/algorithm/ed25519",
+        "crypto/algorithm/rsa"
+      ]
+    }
+  ]
+}
