@@ -91,3 +91,44 @@ class TestPyprojectAndPom(unittest.TestCase):
                 "<artifactId>guava</artifactId></dependency>\n"
                 "</dependencies></project>\n", encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestGradleAndPipfile(unittest.TestCase):
+    """Iteration 10: Gradle (Groovy + Kotlin DSL) and Pipfile."""
+
+    def test_recall_gradle_and_pipfile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "build.gradle").write_text(
+                "dependencies {\n"
+                "    implementation 'org.bouncycastle:bcprov-jdk18on:1.78'\n"
+                "    implementation group: 'org.bitcoinj', name: 'bitcoinj-core', version: '0.16'\n"
+                "    implementation 'com.google.guava:guava:32.0'\n"
+                "    // implementation 'org.bouncycastle:bcpkix-jdk18on:1.78'\n"
+                "}\n", encoding="utf-8")
+            Path(tmp, "build.gradle.kts").write_text(
+                'dependencies {\n'
+                '    implementation("org.bouncycastle:bcpkix-jdk18on:1.78")\n'
+                '    testImplementation("org.curve25519:curve25519-java:0.1")\n'
+                '}\n', encoding="utf-8")
+            Path(tmp, "Pipfile").write_text(
+                '[packages]\nrequests = "*"\ncryptography = "*"\npynacl = "*"\n'
+                '[dev-packages]\nliboqs-python = "*"\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 6, findings)  # bcprov, bitcoinj, bcpkix, curve25519, cryptography, pynacl
+            self.assertEqual(len(info), 1)  # liboqs-python
+            self.assertEqual({f["file"] for f in findings},
+                             {"build.gradle", "build.gradle.kts", "Pipfile"})
+
+    def test_clean_gradle_and_pipfile_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Project named like a library, clean deps, commented-out dep.
+            Path(tmp, "build.gradle").write_text(
+                "rootProject.name = 'bitcoinj-core'\ndependencies {\n"
+                "    implementation 'com.google.guava:guava:32.0'\n"
+                "    // implementation 'org.bouncycastle:bcprov-jdk18on:1.78'\n"
+                "}\n", encoding="utf-8")
+            Path(tmp, "Pipfile").write_text(
+                '[packages]\nrequests = "*"\nflask = "*"\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
