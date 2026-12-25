@@ -51,7 +51,9 @@ Every iteration records, before implementation:
    vs ECDSA for common L1/L2 fee regimes.~~ Done 2026-12-26 (iteration 5,
    `pqc_lab.web3_cost`; L2 DA left as per-byte multiplier, verification gas
    unmodeled — no mainnet precompile).
-7. CBOM schema validation in CI against the official CycloneDX 1.6 JSON
-   schema (candidate from iteration 3).
+7. ~~CBOM schema validation against the official CycloneDX 1.6 JSON
+   schema.~~ Done 2026-12-26 (iteration 6, `pqc_lab.cbom_validate`;
+   schemas fetched from the CycloneDX specification repo and pinned by
+   SHA-256, validated live; offline tests cover pinning/resolver wiring).
 8. TLS endpoint check: report negotiated key-exchange group (X25519 vs
    X25519MLKEM768 hybrid) for a hostname, stdlib-only where possible.
