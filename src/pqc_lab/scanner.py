@@ -111,12 +111,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target", help="Directory to scan")
     p.add_argument("--json", dest="json_out", help="Write JSON report to this path")
     p.add_argument("--md", dest="md_out", help="Write Markdown report to this path")
+    p.add_argument("--cbom", dest="cbom_out", help="Write CycloneDX 1.6 CBOM JSON to this path")
     args = p.parse_args(argv)
     report = scan(args.target)
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")
     if args.md_out:
         Path(args.md_out).write_text(to_markdown(report), encoding="utf-8")
+    if args.cbom_out:
+        from .cbom import to_cbom
+
+        Path(args.cbom_out).write_text(json.dumps(to_cbom(report), indent=2), encoding="utf-8")
     print(json.dumps({"readiness_score": report["readiness_score"], **report["summary"]}, indent=2))
     return 0
 
