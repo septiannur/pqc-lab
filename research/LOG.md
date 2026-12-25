@@ -3,6 +3,30 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 9: pyproject.toml + Maven pom.xml manifest scanning (new backlog #11)
+- Hypothesis: Python projects that moved to PEP 621 `pyproject.toml` and
+  Java projects on Maven `pom.xml` are invisible to manifest scanning
+  (only requirements.txt/package.json/Cargo.toml/go.mod were parsed), so
+  known crypto dependencies there produce zero findings.
+- Metric: labeled fixture recall before vs after (5 vulnerable/medium +
+  1 PQC-info deps across both formats), 0 false positives on clean
+  fixtures incl. a project's own `<artifactId>` named like a library;
+  full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/6 findings on the fixture, after:
+  6/6 (`cryptography` medium, `PyNaCl` high, Poetry `ecdsa` high,
+  `liboqs-python` info, Bouncy Castle `bcprov-jdk18on` medium,
+  `bitcoinj-core` high; `requests`/`guava` clean), suite 31/31.
+  `src/pqc_lab/manifests.py`: PEP 621 dependencies +
+  optional-dependencies and Poetry (incl. groups) via stdlib `tomllib`
+  with a quoted-requirement regex fallback for Python <3.11/malformed
+  TOML; Maven matched on `<artifactId>` inside dependencies sections
+  only, so the project's own artifactId never self-flags. New known
+  artifacts: bcprov-jdk18on/15on, bcpkix-jdk18on, bitcoinj-core,
+  curve25519-java. Caveats unchanged: library presence ≠ algorithm
+  used; Gradle (`build.gradle`), Pipfile and lockfiles still unparsed —
+  candidate future iteration, not claimed here.
+
 ## 2026-12-26 — Iteration 8: TLS endpoint key-exchange check (backlog #8)
 - Hypothesis: a stdlib-only wire probe (ClientHello offering
   X25519MLKEM768/0x11EC first in `supported_groups` with an X25519-only
