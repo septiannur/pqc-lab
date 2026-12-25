@@ -1,0 +1,33 @@
+{
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "machine": "x86_64",
+  "sizes_bytes": {
+    "classical_x25519": {
+      "client_to_server": 32,
+      "server_to_client": 32,
+      "total": 64
+    },
+    "mlkem768_alone": {
+      "client_to_server": 1184,
+      "server_to_client": 1088,
+      "total": 2272
+    },
+    "hybrid_x25519_mlkem768": {
+      "client_to_server": 1216,
+      "server_to_client": 1120,
+      "total": 2336
+    }
+  },
+  "warning": "Pure-Python X25519 is not constant-time; demo/measurement only.",
+  "x25519_pure_python_us_per_op": 2167.1741000045586,
+  "backend": "liboqs-python",
+  "handshake": {
+    "client_to_server_bytes": 1216,
+    "server_to_client_bytes": 1120,
+    "keys_match": true,
+    "confirmation_ok": true
+  },
+  "hybrid_handshake_us_per_op": 9534.163000007538,
+  "note": "Handshake time includes four pure-Python X25519 operations (two key generations, two agreements), which dominate; ML-KEM-768 keygen/encap/decap are tens of microseconds in liboqs (see benchmark.py). Single-machine indicative numbers."
+}
