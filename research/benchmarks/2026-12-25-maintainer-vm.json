@@ -1,0 +1,57 @@
+{
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "machine": "x86_64",
+  "pqc": {
+    "backend": "liboqs-python",
+    "algorithms": {
+      "ML-KEM-768": {
+        "type": "KEM",
+        "public_key_bytes": 1184,
+        "ciphertext_bytes": 1088,
+        "shared_secret_bytes": 32,
+        "decap_ok": true,
+        "keygen_us": 33.223850005015265,
+        "encap_us": 32.41915001126472
+      },
+      "ML-DSA-65": {
+        "type": "signature",
+        "public_key_bytes": 1952,
+        "signature_bytes": 3309,
+        "verify_ok": true,
+        "sign_us": 203.01519998611184,
+        "verify_us": 57.67255001956073
+      },
+      "SLH_DSA_PURE_SHA2_128S": {
+        "type": "signature",
+        "public_key_bytes": 32,
+        "signature_bytes": 7856,
+        "verify_ok": true,
+        "sign_us": 2658257.7253999263,
+        "verify_us": 885.0264001011965
+      },
+      "SLH-DSA-SHA2-128s": {
+        "error": "SLH-DSA-SHA2-128s is not supported by OQS"
+      },
+      "SPHINCS+-SHA2-128s-simple": {
+        "error": "SPHINCS+-SHA2-128s-simple is not supported by OQS"
+      }
+    }
+  },
+  "baseline": {
+    "backend": "python-stdlib-baseline",
+    "algorithms": {
+      "SHA-256": {
+        "type": "hash",
+        "digest_bytes": 32,
+        "us_per_op": 1.0559900001680944
+      },
+      "HMAC-SHA256": {
+        "type": "mac",
+        "digest_bytes": 32,
+        "us_per_op": 5.363835000025574
+      }
+    },
+    "note": "Baseline only. These are NOT post-quantum key exchange/signature measurements."
+  }
+}
