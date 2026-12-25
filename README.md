@@ -65,7 +65,21 @@ keygen ~33 µs / encap ~32 µs (pk 1184 B, ct 1088 B); ML-DSA-65 sign
 sign ~2.66 s / verify ~885 µs (pk 32 B, sig 7856 B). Single-VM
 indicative numbers — submit your hardware's run via the issue template.
 
-### 3. Tests
+### 3. Hybrid handshake demo — what X25519+ML-KEM-768 costs
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.hybrid
+```
+
+Runs a full hybrid key exchange (X25519 + ML-KEM-768 via liboqs when
+installed, combined with HKDF-SHA256, transcript binding, and an HMAC
+key-confirmation tag). Measured handshake size: client→server 1216 B,
+server→client 1120 B, total 2336 B — vs 64 B classical X25519 and 2272 B
+ML-KEM-768 alone, so going hybrid costs only 64 bytes over ML-KEM alone.
+The X25519 half is a pure-Python RFC 7748 reference: **not constant-time,
+measurement/demo only**, never for production traffic.
+
+### 4. Tests
 
 ```bash
 python3 -m unittest discover -s tests -v   # pytest also works
