@@ -47,5 +47,11 @@ Every iteration records, before implementation:
    Done 2026-12-26 (iteration 4, `pqc_lab.hybrid`; pure-Python X25519 is
    measurement-only, production needs a constant-time implementation).
 5. ~~CBOM export (CycloneDX cryptographic assets) from scan reports.~~ Done 2026-12-25 (iteration 3, `--cbom`).
-6. Web3 migration cost model: ML-DSA signature size → calldata/gas delta
-   vs ECDSA for common L1/L2 fee regimes.
+6. ~~Web3 migration cost model: ML-DSA signature size → calldata/gas delta
+   vs ECDSA for common L1/L2 fee regimes.~~ Done 2026-12-26 (iteration 5,
+   `pqc_lab.web3_cost`; L2 DA left as per-byte multiplier, verification gas
+   unmodeled — no mainnet precompile).
+7. CBOM schema validation in CI against the official CycloneDX 1.6 JSON
+   schema (candidate from iteration 3).
+8. TLS endpoint check: report negotiated key-exchange group (X25519 vs
+   X25519MLKEM768 hybrid) for a hostname, stdlib-only where possible.
