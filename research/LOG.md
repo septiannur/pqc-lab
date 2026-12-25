@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 7: labeled scanner corpus, precision/recall (backlog #2)
+- Hypothesis: a labeled multi-language corpus (label = vulnerable crypto
+  actually used/configured, not mere mention) exposes scanner pattern
+  gaps that example-app tests cannot, and generic pattern fixes raise
+  recall without hiding the mention-vs-use false-positive cost.
+- Metric: precision/recall/F1 on ≥50 snippets across ≥5 languages,
+  before vs after; full test suite passes; example-app scan unchanged.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — `research/corpus/scanner-corpus.json` (67 snippets,
+  10 languages/config), `src/pqc_lab/corpus_eval.py`
+  (`python3 -m pqc_lab.corpus_eval [--min-precision P --min-recall R]`,
+  exit 0/1), suite 24/24. Baseline (`2026-12-26-corpus-baseline.json`):
+  precision 0.833, recall 0.544, F1 0.658 — 21 false negatives, mostly
+  word-boundary/case gaps on glued identifiers (`Ed25519PrivateKey`,
+  `ed25519_dalek`, `id_ed25519`, `SHA256withECDSA`, `RsaPrivateKey`,
+  `X25519PrivateKey`, `createDiffieHellman`, lowercase
+  `hashlib.md5`/`sha1`) plus missing `ecrecover`, secp384r1/P-521,
+  X448/Curve448, ECDHE, `dh.generate_parameters`. After generic fixes
+  (`2026-12-26-corpus-eval.json`): precision 0.902, recall 1.000,
+  F1 0.949, 0 FN. Remaining 5 FP are honest limits, kept visible:
+  4 mention-only snippets (comments/docs/UI string — pattern scanning
+  cannot tell mention from use) and `createECDH('prime256v1')` also
+  matching the ECDSA curve label. `X25519MLKEM768` hybrid config is
+  deliberately not flagged (target state). Caveat: corpus is
+  self-authored by the maintainer after reading the patterns, so this
+  is a regression gate (tests enforce precision ≥0.85, recall ≥0.95),
+  not an independent field-accuracy estimate; contributor-labeled
+  snippets from real codebases are the way to strengthen it.
+
 ## 2026-12-26 — Iteration 6: CBOM validation vs official CycloneDX 1.6 schema (backlog #7)
 - Hypothesis: validating exported CBOMs against the official CycloneDX 1.6
   JSON schema (not just this repo's own structural tests) proves the export

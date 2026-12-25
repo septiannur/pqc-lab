@@ -1,0 +1,285 @@
+{
+  "snippets": 67,
+  "languages": [
+    "config",
+    "go",
+    "java",
+    "javascript",
+    "markdown",
+    "php",
+    "python",
+    "rust",
+    "solidity",
+    "typescript"
+  ],
+  "overall": {
+    "tp": 25,
+    "fp": 5,
+    "fn": 21,
+    "precision": 0.8333,
+    "recall": 0.5435,
+    "f1": 0.6579
+  },
+  "per_label": {
+    "RSA": {
+      "tp": 9,
+      "fp": 2,
+      "fn": 1,
+      "precision": 0.8182,
+      "recall": 0.9,
+      "f1": 0.8571
+    },
+    "ECDSA/secp256k1": {
+      "tp": 7,
+      "fp": 2,
+      "fn": 4,
+      "precision": 0.7778,
+      "recall": 0.6364,
+      "f1": 0.7
+    },
+    "Ed25519": {
+      "tp": 2,
+      "fp": 1,
+      "fn": 5,
+      "precision": 0.6667,
+      "recall": 0.2857,
+      "f1": 0.4
+    },
+    "Diffie-Hellman/ECDH": {
+      "tp": 5,
+      "fp": 0,
+      "fn": 5,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6667
+    },
+    "SHA-1/MD5 (legacy)": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 6,
+      "precision": 1.0,
+      "recall": 0.25,
+      "f1": 0.4
+    }
+  },
+  "errors": [
+    {
+      "id": "rsa-rust",
+      "language": "rust",
+      "expected": [
+        "RSA"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ecdsa-solidity-ecrecover",
+      "language": "solidity",
+      "expected": [
+        "ECDSA/secp256k1"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ecdsa-secp384r1",
+      "language": "python",
+      "expected": [
+        "ECDSA/secp256k1"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ecdsa-p521-config",
+      "language": "config",
+      "expected": [
+        "ECDSA/secp256k1"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ecdsa-java",
+      "language": "java",
+      "expected": [
+        "ECDSA/secp256k1"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ed25519-py-class",
+      "language": "python",
+      "expected": [
+        "Ed25519"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ed25519-rust-dalek",
+      "language": "rust",
+      "expected": [
+        "Ed25519"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ed25519-env-upper",
+      "language": "config",
+      "expected": [
+        "Ed25519"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ed25519-ssh-config",
+      "language": "config",
+      "expected": [
+        "Ed25519"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "x25519-py-class",
+      "language": "python",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "ecdh-node",
+      "language": "javascript",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": [
+        "Diffie-Hellman/ECDH",
+        "ECDSA/secp256k1"
+      ]
+    },
+    {
+      "id": "dh-node",
+      "language": "javascript",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "x448-config",
+      "language": "config",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "dh-py-params",
+      "language": "python",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "md5-py",
+      "language": "python",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "sha1-py",
+      "language": "python",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "md5-node",
+      "language": "javascript",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "sha1-go",
+      "language": "go",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "md5-go",
+      "language": "go",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "sha1-php",
+      "language": "php",
+      "expected": [
+        "SHA-1/MD5 (legacy)"
+      ],
+      "predicted": []
+    },
+    {
+      "id": "multi-rsa-ed25519",
+      "language": "python",
+      "expected": [
+        "Ed25519",
+        "RSA"
+      ],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "tls-cipher-ecdhe-rsa",
+      "language": "config",
+      "expected": [
+        "Diffie-Hellman/ECDH",
+        "RSA"
+      ],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "mention-comment-rsa",
+      "language": "python",
+      "expected": [],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "mention-docs-ed25519",
+      "language": "markdown",
+      "expected": [],
+      "predicted": [
+        "Ed25519"
+      ]
+    },
+    {
+      "id": "mention-ui-rsa",
+      "language": "typescript",
+      "expected": [],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "mention-comment-ecdsa",
+      "language": "python",
+      "expected": [],
+      "predicted": [
+        "ECDSA/secp256k1"
+      ]
+    }
+  ],
+  "caveat": "Self-authored regression corpus; not an independent field-accuracy estimate. Mention-only snippets are labeled negative, so mention-vs-use false positives are counted, not hidden."
+}

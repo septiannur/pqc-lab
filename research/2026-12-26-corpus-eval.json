@@ -1,0 +1,111 @@
+{
+  "snippets": 67,
+  "languages": [
+    "config",
+    "go",
+    "java",
+    "javascript",
+    "markdown",
+    "php",
+    "python",
+    "rust",
+    "solidity",
+    "typescript"
+  ],
+  "overall": {
+    "tp": 46,
+    "fp": 5,
+    "fn": 0,
+    "precision": 0.902,
+    "recall": 1.0,
+    "f1": 0.9485
+  },
+  "per_label": {
+    "RSA": {
+      "tp": 10,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.8333,
+      "recall": 1.0,
+      "f1": 0.9091
+    },
+    "ECDSA/secp256k1": {
+      "tp": 11,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.8462,
+      "recall": 1.0,
+      "f1": 0.9167
+    },
+    "Ed25519": {
+      "tp": 7,
+      "fp": 1,
+      "fn": 0,
+      "precision": 0.875,
+      "recall": 1.0,
+      "f1": 0.9333
+    },
+    "Diffie-Hellman/ECDH": {
+      "tp": 10,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "SHA-1/MD5 (legacy)": {
+      "tp": 8,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "errors": [
+    {
+      "id": "ecdh-node",
+      "language": "javascript",
+      "expected": [
+        "Diffie-Hellman/ECDH"
+      ],
+      "predicted": [
+        "Diffie-Hellman/ECDH",
+        "ECDSA/secp256k1"
+      ]
+    },
+    {
+      "id": "mention-comment-rsa",
+      "language": "python",
+      "expected": [],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "mention-docs-ed25519",
+      "language": "markdown",
+      "expected": [],
+      "predicted": [
+        "Ed25519"
+      ]
+    },
+    {
+      "id": "mention-ui-rsa",
+      "language": "typescript",
+      "expected": [],
+      "predicted": [
+        "RSA"
+      ]
+    },
+    {
+      "id": "mention-comment-ecdsa",
+      "language": "python",
+      "expected": [],
+      "predicted": [
+        "ECDSA/secp256k1"
+      ]
+    }
+  ],
+  "caveat": "Self-authored regression corpus; not an independent field-accuracy estimate. Mention-only snippets are labeled negative, so mention-vs-use false positives are counted, not hidden."
+}
