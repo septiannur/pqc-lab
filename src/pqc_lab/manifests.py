@@ -1,7 +1,8 @@
 """Dependency-manifest scanning for known cryptography libraries.
 
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
-package.json, Cargo.toml, go.mod, and Maven pom.xml to the quantum-vulnerable (or post-quantum)
+Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, and Gradle
+build.gradle/build.gradle.kts to the quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
 does not prove post-quantum readiness (stdlib crypto is invisible here).
@@ -58,7 +59,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod", "pom.xml"}
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts"}
 
 
 def _norm(name: str) -> str:
@@ -202,6 +203,67 @@ def _parse_pom_xml(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _parse_gradle(text: str, rel: str) -> list[dict]:
+    """Gradle Groovy/Kotlin DSL: 'group:artifact[:version]' coordinates
+    and map notation (group: 'g', name: 'a'). ArtifactId is matched, so
+    a project merely named like a library never self-flags; commented
+    lines are ignored."""
+    out, seen = [], set()
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if line.startswith("//") or line.startswith("*"):
+            continue
+        artifacts = [m.group(1) for m in re.finditer(
+            r"""['"][\w.-]+:([\w.-]+)(?::[^'"]*)?['"]""", line)]
+        if re.search(r"\bgroup\s*[:=]", line):  # map notation only, not rootProject.name
+            artifacts += [m.group(1) for m in re.finditer(
+                r"""\bname\s*[:=]\s*['"]([\w.-]+)['"]""", line)]
+        for artifact in artifacts:
+            if _norm(artifact) in seen:
+                continue
+            seen.add(_norm(artifact))
+            f = _finding(artifact, rel, i)
+            if f:
+                out.append(f)
+    return out
+
+
+def _parse_pipfile(text: str, rel: str) -> list[dict]:
+    """Pipfile: [packages] / [dev-packages] keys (TOML)."""
+    names: list[str] = []
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        for section in ("packages", "dev-packages"):
+            deps = data.get(section)
+            if isinstance(deps, dict):
+                names.extend(k for k in deps if k.lower() != "python")
+    else:  # malformed TOML fallback: keys inside the two sections only
+        section = None
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("["):
+                section = line.strip("[]").strip()
+            elif section in ("packages", "dev-packages"):
+                m = re.match(r'"?([A-Za-z0-9_.-]+)"?\s*=', line)
+                if m and m.group(1).lower() != "python":
+                    names.append(m.group(1))
+    lines = text.splitlines()
+    out, seen = [], set()
+    for name in names:
+        if _norm(name) in seen:
+            continue
+        seen.add(_norm(name))
+        f = _finding(name, rel, _line_of(lines, name))
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -209,6 +271,9 @@ _PARSERS = {
     "go.mod": _parse_go_mod,
     "pyproject.toml": _parse_pyproject,
     "pom.xml": _parse_pom_xml,
+    "build.gradle": _parse_gradle,
+    "build.gradle.kts": _parse_gradle,
+    "pipfile": _parse_pipfile,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
