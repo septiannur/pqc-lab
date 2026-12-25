@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 8: TLS endpoint key-exchange check (backlog #8)
+- Hypothesis: a stdlib-only wire probe (ClientHello offering
+  X25519MLKEM768/0x11EC first in `supported_groups` with an X25519-only
+  `key_share`) can report a server's selected key-exchange group where
+  Python `ssl` cannot (it hides the group) and OpenSSL 3.0 cannot (no
+  ML-KEM groups): hybrid-preferring servers must answer HelloRetryRequest
+  naming 0x11EC, classical servers name their group in ServerHello
+  `key_share`.
+- Metric: synthetic RFC 8446-format records parse correctly for hybrid
+  HRR, hybrid ServerHello (1120-byte share), classical X25519, alert and
+  truncation; a real local TLS 1.3 server is reported with its true
+  group; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS with a stated gap — `src/pqc_lab/tls_check.py`
+  (`python3 -m pqc_lab.tls_check HOST [PORT]`, exit 0 hybrid / 1
+  classical / 2 error), suite 29/29. Local OpenSSL 3.0.13 TLS 1.3 server
+  correctly reported `x25519` (0x001d, 32-byte share, cipher 0x1302;
+  `research/2026-12-26-tls-check-local.json`). Gap: live external
+  endpoints could not be probed from the maintainer VM — direct TLS
+  egress is intercepted (even `openssl s_client` to example.com fails
+  `wrong version number` after 5 bytes; cloudflare/google/wikipedia
+  probes reset), so the hybrid HelloRetryRequest path is validated
+  against synthetic records only, not a live hybrid server. Backlog #9
+  asks a contributor network for that run. Scope honesty: the probe
+  proves what a server selects when hybrid is offered first, not what a
+  given browser negotiated; certificate signatures are not assessed.
+
 ## 2026-12-26 — Iteration 7: labeled scanner corpus, precision/recall (backlog #2)
 - Hypothesis: a labeled multi-language corpus (label = vulnerable crypto
   actually used/configured, not mere mention) exposes scanner pattern
