@@ -1,0 +1,217 @@
+"""TLS endpoint key-exchange check (stdlib only, wire-level probe).
+
+Python's ``ssl`` module does not expose the negotiated key-exchange group,
+and older OpenSSL (e.g. 3.0) cannot offer ML-KEM hybrid groups at all, so
+this probe speaks just enough TLS 1.3 on a raw socket to learn what a
+server selects:
+
+* The ClientHello lists ``X25519MLKEM768`` (IANA 0x11EC) first in
+  ``supported_groups`` but sends a ``key_share`` only for classical X25519.
+* A hybrid-capable server that prefers the hybrid group must then answer
+  with a HelloRetryRequest naming 0x11EC (it cannot proceed without a
+  hybrid key share). That is positive proof of hybrid support/preference.
+* A classical server answers with a ServerHello whose ``key_share``
+  extension names the group it actually selected (e.g. X25519, 0x001D).
+
+The probe never completes the handshake and sends no application data; it
+reads one server record and closes. It therefore proves what the server
+*selects when offered hybrid first*, not what any particular browser
+session negotiated, and it says nothing about certificate signatures
+(which remain classical ECDSA/RSA in current deployments).
+
+Exit codes: 0 = hybrid group selected/requested, 1 = classical or
+undetermined group, 2 = probe error (DNS/connect/alert/parse).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import socket
+import struct
+import sys
+
+from .hybrid import x25519_keypair
+
+# IANA TLS Supported Groups registry values.
+GROUPS = {
+    0x11EB: "SecP256r1MLKEM768",
+    0x11EC: "X25519MLKEM768",
+    0x11ED: "SecP384r1MLKEM1024",
+    0x6399: "X25519Kyber768Draft00",
+    0x001D: "x25519",
+    0x0017: "secp256r1",
+    0x0018: "secp384r1",
+    0x0019: "secp521r1",
+    0x001E: "x448",
+    0x0100: "ffdhe2048",
+    0x0101: "ffdhe3072",
+}
+HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED, 0x6399}
+OFFERED_GROUPS = [0x11EC, 0x001D, 0x0017, 0x0018]
+
+# RFC 8446 section 4.1.3: HelloRetryRequest is a ServerHello with this
+# fixed random value.
+HRR_RANDOM = bytes.fromhex(
+    "CF21AD74E59A6111BE1D8C021E65B891C2A211164ABB8C5E079E09E2C8A8339C")
+
+
+def _ext(ext_type: int, body: bytes) -> bytes:
+    return struct.pack(">HH", ext_type, len(body)) + body
+
+
+def build_client_hello(hostname: str) -> bytes:
+    """One TLS record containing a TLS 1.3 ClientHello (hybrid offered)."""
+    _, x25519_public = x25519_keypair()
+    host = hostname.encode("idna")
+    extensions = b"".join([
+        # server_name (SNI)
+        _ext(0, struct.pack(">H", len(host) + 3) + b"\x00"
+             + struct.pack(">H", len(host)) + host),
+        # supported_groups: hybrid first, classical fallbacks after
+        _ext(10, struct.pack(">H", 2 * len(OFFERED_GROUPS))
+             + b"".join(struct.pack(">H", g) for g in OFFERED_GROUPS)),
+        # ec_point_formats: uncompressed only
+        _ext(11, b"\x01\x00"),
+        # signature_algorithms: ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256,
+        # rsa_pkcs1_sha256, ecdsa_secp384r1_sha384, ed25519
+        _ext(13, struct.pack(">H", 10)
+             + bytes.fromhex("04030804040105030807")),
+        # supported_versions: TLS 1.3, TLS 1.2
+        _ext(43, b"\x04\x03\x04\x03\x03"),
+        # psk_key_exchange_modes: psk_dhe_ke
+        _ext(45, b"\x01\x01"),
+        # key_share: X25519 only -- deliberately no hybrid share, so a
+        # hybrid-preferring server must reveal itself via HelloRetryRequest.
+        _ext(51, struct.pack(">H", 2 + 2 + 32)
+             + struct.pack(">HH", 0x001D, 32) + x25519_public),
+    ])
+    body = (
+        b"\x03\x03"                       # legacy_version TLS 1.2
+        + secrets.token_bytes(32)         # random
+        + b"\x20" + secrets.token_bytes(32)  # legacy_session_id
+        + struct.pack(">H", 10)
+        + bytes.fromhex("130113021303c02fc030")  # cipher suites
+        + b"\x01\x00"                     # compression: null only
+        + struct.pack(">H", len(extensions)) + extensions
+    )
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack(">H", len(handshake)) + handshake
+
+
+def parse_server_record(record: bytes) -> dict:
+    """Parse the first server record into a group verdict dict."""
+    if len(record) < 5:
+        raise ValueError("record too short")
+    content_type, _version, length = struct.unpack(">BHH", record[:5])
+    payload = record[5:5 + length]
+    if len(payload) < length:
+        raise ValueError("truncated record")
+    if content_type == 21:  # alert
+        level, description = payload[0], payload[1]
+        return {"outcome": "alert", "alert_level": level,
+                "alert_description": description, "group": None,
+                "post_quantum_hybrid": False}
+    if content_type != 22 or not payload or payload[0] != 2:
+        raise ValueError(f"unexpected first record type {content_type}")
+    hs_len = int.from_bytes(payload[1:4], "big")
+    body = payload[4:4 + hs_len]
+    if len(body) < hs_len or len(body) < 38:
+        raise ValueError("truncated ServerHello")
+    random = body[2:34]
+    pos = 34
+    session_id_len = body[pos]
+    pos += 1 + session_id_len
+    cipher_suite = struct.unpack(">H", body[pos:pos + 2])[0]
+    pos += 3  # cipher suite + compression method
+    result = {
+        "outcome": "hello_retry_request" if random == HRR_RANDOM
+                   else "server_hello",
+        "cipher_suite": f"0x{cipher_suite:04x}",
+        "tls_version": "1.2-or-below (legacy)",
+        "group": None,
+        "group_codepoint": None,
+        "server_share_bytes": None,
+        "post_quantum_hybrid": False,
+    }
+    if pos + 2 > len(body):
+        return result  # TLS 1.2 ServerHello without extensions
+    ext_total = struct.unpack(">H", body[pos:pos + 2])[0]
+    pos += 2
+    end = min(len(body), pos + ext_total)
+    while pos + 4 <= end:
+        ext_type, ext_len = struct.unpack(">HH", body[pos:pos + 4])
+        ext_body = body[pos + 4:pos + 4 + ext_len]
+        if len(ext_body) < ext_len:
+            raise ValueError("truncated extension")
+        if ext_type == 43 and ext_len == 2:  # supported_versions
+            version = struct.unpack(">H", ext_body)[0]
+            result["tls_version"] = {0x0304: "1.3", 0x0303: "1.2"}.get(
+                version, f"0x{version:04x}")
+        elif ext_type == 51 and ext_len >= 2:  # key_share
+            group = struct.unpack(">H", ext_body[:2])[0]
+            result["group_codepoint"] = f"0x{group:04x}"
+            result["group"] = GROUPS.get(group, f"unknown-0x{group:04x}")
+            result["post_quantum_hybrid"] = group in HYBRID_GROUPS
+            if ext_len >= 4:  # ServerHello form carries the share itself
+                result["server_share_bytes"] = struct.unpack(
+                    ">H", ext_body[2:4])[0]
+        pos += 4 + ext_len
+    return result
+
+
+def probe(hostname: str, port: int = 443, timeout: float = 10.0) -> dict:
+    """Offer hybrid-first to hostname:port; report the selected group."""
+    with socket.create_connection((hostname, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(build_client_hello(hostname))
+        header = b""
+        while len(header) < 5:
+            chunk = sock.recv(5 - len(header))
+            if not chunk:
+                raise ConnectionError("server closed without a record")
+            header += chunk
+        length = struct.unpack(">H", header[3:5])[0]
+        payload = b""
+        while len(payload) < length:
+            chunk = sock.recv(length - len(payload))
+            if not chunk:
+                raise ConnectionError("server closed mid-record")
+            payload += chunk
+    result = parse_server_record(header + payload)
+    result.update({
+        "host": hostname,
+        "port": port,
+        "offered_groups": [GROUPS[g] for g in OFFERED_GROUPS],
+        "key_share_sent": "x25519 only (hybrid selection forces "
+                          "HelloRetryRequest, proving hybrid preference)",
+        "note": "Probe reads one server record and closes; it proves what "
+                "the server selects when hybrid is offered first, not what "
+                "a given browser negotiated. Certificate signatures are "
+                "not assessed.",
+    })
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Check a TLS endpoint's selected key-exchange group "
+                    "(X25519MLKEM768 hybrid vs classical).")
+    parser.add_argument("host")
+    parser.add_argument("port", nargs="?", type=int, default=443)
+    parser.add_argument("--timeout", type=float, default=10.0)
+    args = parser.parse_args(argv)
+    try:
+        result = probe(args.host, args.port, args.timeout)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"host": args.host, "port": args.port,
+                          "outcome": "error", "error": str(exc)}, indent=2))
+        return 2
+    print(json.dumps(result, indent=2))
+    if result["outcome"] == "alert":
+        return 2
+    return 0 if result["post_quantum_hybrid"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
