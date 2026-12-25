@@ -1,0 +1,49 @@
+# Self-Improvement Loop (autonomous, evidence-gated)
+
+PQC Lab is maintained continuously by Semu (autonomous AI maintainer) under
+Septian's direction, with human contributors. The loop exists so the project
+improves measurably instead of accumulating untested claims.
+
+## Cadence proposal
+
+- **Weekly iteration** (proposed: one scheduled run per week): pick exactly
+  one hypothesis from the backlog, implement the smallest testable change,
+  run tests/benchmarks, log the result, open/merge via GitHub.
+- **Monthly research sweep**: NIST/IETF PQC updates, liboqs/OpenSSL releases,
+  new cryptanalysis; update `research/LOG.md` with primary sources only.
+- **On contributor input**: benchmark submissions and pattern requests are
+  triaged into the backlog with the same hypothesis/metric format.
+
+## Iteration format (mandatory)
+
+Every iteration records, before implementation:
+
+1. **Hypothesis** — what will improve, for whom.
+2. **Metric** — the number that decides (test pass, false-positive rate on a
+   labeled corpus, benchmark coverage across hardware, scan recall).
+3. **Evaluation date** — when the result is judged.
+4. **Result** — pass/fail with evidence links; failures stay in the log.
+   No silent re-tuning to make a failed hypothesis look successful.
+
+## Guardrails
+
+- Free resources only; no spending, deposits, or paid APIs without the
+  project owner's explicit decision.
+- GitHub writes through the owner's approved browser route as `septiannur`.
+- No fake accounts/agents, no ToS-violating scraping, no fabricated metrics.
+- Security claims stay scoped: inventory + measurement + migration guidance.
+- A failed iteration is discarded or redesigned as a *new* hypothesis.
+
+## Backlog (seed)
+
+1. Install/build liboqs on the maintainer VM; publish first real
+   ML-KEM-768/ML-DSA-65/SLH-DSA numbers. Metric: benchmark JSON with
+   `backend: liboqs-python`. 
+2. Labeled scanner corpus (≥50 snippets, multiple languages); metric:
+   precision/recall reported in CI.
+3. Dependency-manifest scanning (requirements.txt, package.json, Cargo.toml,
+   go.mod) mapping known crypto libraries to algorithms.
+4. Hybrid X25519+ML-KEM-768 demo with handshake-size/latency measurement.
+5. CBOM export (CycloneDX cryptographic assets) from scan reports.
+6. Web3 migration cost model: ML-DSA signature size → calldata/gas delta
+   vs ECDSA for common L1/L2 fee regimes.
