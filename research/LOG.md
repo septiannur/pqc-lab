@@ -3,6 +3,30 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 15: *.gemspec (backlog #17)
+- Hypothesis: Ruby gems whose crypto dependencies are declared only
+  in the `.gemspec` (the file the Gemfile `gemspec` directive pulls
+  in, iteration 14) are invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (5 vulnerable/
+  medium deps across two gemspecs, incl. parenthesized, alternate
+  receiver and symbol forms), 0 false positives on a clean fixture
+  incl. the gem's own `spec.name`, summary/description mentions and
+  a commented-out declaration; `add_development_dependency` handling
+  stated; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/5 findings on the fixture (0/4 on the
+  single-file probe), after: 5/5, suite 44/44.
+  `src/pqc_lab/manifests.py`: `*.gemspec` matched on line-anchored
+  `add_dependency`/`add_runtime_dependency` calls (any receiver,
+  quoted or symbol name), labeled `direct`;
+  `add_development_dependency` labeled `development` (installed
+  exposure, not shipped runtime — distinguishable, unlike other
+  manifests' dev sections which fold into `direct`); a name declared
+  both ways is reported once as `direct`. Caveats unchanged:
+  library presence ≠ algorithm used; a dependency name built from a
+  variable/interpolation is not read; NuGet `*.csproj` remains
+  (backlog #18).
+
 ## 2026-12-26 — Iteration 14: composer.json + Gemfile (backlog #16)
 - Hypothesis: PHP/Ruby projects whose crypto dependencies appear only
   in the direct manifests `composer.json`/`Gemfile` (no lockfile
