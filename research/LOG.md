@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 20: paket.references (backlog #22)
+- Hypothesis: .NET projects whose crypto dependencies are referenced
+  per project only via Paket `paket.references` (or the
+  project-specific `<Project>.paket.references` override) are
+  invisible to manifest scanning, even though that file is the
+  direct-reference list Paket injects into the MSBuild project.
+- Metric: labeled fixture recall before vs after (6 vulnerable/
+  medium deps across both filename forms, incl. an indented group
+  member, `copy_local:`/`framework:`/`aliases:` modifier forms and
+  a case-variant duplicate), 0 false positives on a clean fixture
+  incl. a group named like a library, `File:` single-file entries
+  named like libraries, comments and modifier values; full test
+  suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/6 findings on the fixture (0/5 on the
+  initial probe), after: 6/6, suite 54/54.
+  `src/pqc_lab/manifests.py`: `paket.references` and
+  `*.paket.references` matched on each line's first token only,
+  labeled `direct` (versions live in `paket.lock`; only direct
+  dependencies belong in the file), duplicates deduped
+  case-insensitively; `group <name>` lines, `File: <path>`
+  single-file references and `//`/`#` comments never flag, and
+  trailing modifiers are options, not packages. Caveats unchanged:
+  library presence ≠ algorithm used; a project-specific file
+  overriding (not supplementing) the directory file is not modeled
+  — both are reported, since either may be the live reference list
+  for some project in the tree. Dart/Flutter `pubspec.yaml`/
+  `pubspec.lock` remain (backlog #23).
+
 ## 2026-12-26 — Iteration 19: *.nuspec + Paket (backlog #21)
 - Hypothesis: .NET packages whose crypto dependencies are declared
   only in a NuGet package manifest (`*.nuspec`, incl. target-framework
