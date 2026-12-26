@@ -1,0 +1,89 @@
+{
+  "target": "/tmp/pqc-keys/out",
+  "files_scanned": 8,
+  "assets": [
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "file": "authorized_keys"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "RSA",
+      "ssh_type": "ssh-rsa",
+      "quantum_vulnerable": true,
+      "key_bits": 3072,
+      "file": "authorized_keys"
+    },
+    {
+      "algorithm": "EC P-384",
+      "oid": "1.2.840.10045.2.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 97,
+      "curve": "P-384",
+      "kind": "certificate",
+      "signature_algorithm": "ecdsa-with-SHA256",
+      "signature_oid": "1.2.840.10045.4.3.2",
+      "file": "ec-cert.pem"
+    },
+    {
+      "algorithm": "Ed25519",
+      "oid": "1.3.101.112",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 32,
+      "kind": "public-key",
+      "file": "ed-pub.pem"
+    },
+    {
+      "algorithm": "RSA",
+      "oid": "1.2.840.113549.1.1.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 270,
+      "key_bits": 2048,
+      "kind": "certificate",
+      "signature_algorithm": "sha256WithRSAEncryption",
+      "signature_oid": "1.2.840.113549.1.1.11",
+      "file": "rsa-cert.pem"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "ECDSA P-521",
+      "ssh_type": "ecdsa-sha2-nistp521",
+      "quantum_vulnerable": true,
+      "file": "ssh-ec.pub"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "file": "ssh-ed.pub"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "RSA",
+      "ssh_type": "ssh-rsa",
+      "quantum_vulnerable": true,
+      "key_bits": 3072,
+      "file": "ssh-rsa.pub"
+    },
+    {
+      "algorithm": "X25519",
+      "oid": "1.3.101.110",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 32,
+      "kind": "public-key",
+      "file": "x-pub.pem"
+    }
+  ],
+  "summary": {
+    "total": 9,
+    "quantum_vulnerable": 9,
+    "post_quantum": 0,
+    "unknown": 0,
+    "private_key_blocks_skipped": 0
+  },
+  "caveat": "Algorithm inventory only: no chain/expiry/revocation validation, and presence in a tree does not prove a key is in use. Private-key blocks are counted, never parsed."
+}

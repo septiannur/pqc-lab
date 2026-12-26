@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 27: public-key/certificate inventory (backlog #30, pivot)
+- Hypothesis: pattern/manifest scanning inventories crypto mentions,
+  not crypto assets; a stdlib-only DER/SSH inventory of X.509
+  certificates, SPKI PEM blocks and OpenSSH public keys classifies
+  the keys actually present in a tree (classical vs ML-KEM/ML-DSA/
+  SLH-DSA/XMSS) with exact key sizes. Pivot rationale: iterations
+  9-26 were all manifest formats, so that family is capped
+  (backlog #29 deprioritized) in favour of a real-asset check.
+- Metric: classification + key sizes match OpenSSL/ssh-keygen ground
+  truth on real generated assets; PQC OIDs (NIST CSOR arcs
+  2.16.840.1.101.3.4.3/.4.4, cross-checked vs Red Hat RHEL 10 PQC
+  interop table 2026-12-26) classify via constructed DER; unknown
+  OIDs reported unknown; private-key blocks counted, never parsed;
+  full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — suite 76/76. `src/pqc_lab/key_inventory.py`
+  (`python3 -m pqc_lab.key_inventory PATH [--json OUT]`, exit 1 if
+  any quantum-vulnerable asset). Real-asset run
+  (`research/2026-12-26-key-inventory-real.json`, throwaway keys
+  generated in /tmp and deleted, none committed): 9/9 assets
+  correct — RSA-2048 cert (sha256WithRSAEncryption), EC P-384 cert
+  (ecdsa-with-SHA256), Ed25519 + X25519 SPKI, ssh-rsa 3072,
+  ssh-ed25519, ecdsa P-521, authorized_keys pair. Honest limits:
+  this VM's OpenSSL 3.0 cannot mint ML-DSA/ML-KEM certificates, so
+  PQC classification rests on constructed-DER unit tests until a
+  contributor/OpenSSL 3.5 run; no chain/expiry/revocation checks;
+  DER-binary files not read; presence != in use. CBOM certificate
+  assets remain (backlog #31).
+
 ## 2026-12-26 — Iteration 26: uv.lock (backlog #28)
 - Hypothesis: Python projects managed by uv whose crypto
   dependencies are resolved only in `uv.lock` are invisible to
