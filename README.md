@@ -36,7 +36,7 @@ human review; no findings does not prove readiness.
 It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfile`,
 `package.json`, `Cargo.toml`, `go.mod`, Maven `pom.xml`, Gradle
 `build.gradle`/`build.gradle.kts`, Gradle version catalogs
-`*.versions.toml`, `composer.json`, `Gemfile`, and lockfiles
+`*.versions.toml`, `composer.json`, `Gemfile`, `*.gemspec`, and lockfiles
 `Pipfile.lock`/`package-lock.json`/
 `Cargo.lock`/`go.sum`/`yarn.lock`/`pnpm-lock.yaml`/`poetry.lock`/
 `composer.lock`/`Gemfile.lock` — lockfile findings
