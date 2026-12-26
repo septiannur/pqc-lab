@@ -155,7 +155,13 @@ Every iteration records, before implementation:
     fixtures 0 FP incl. comment/target-name/local-path/checksum/
     nested-dependency traps, pod names CocoaPods-scoped, subspecs
     match on root pod; `*.podspec` remains).
-26. Manifest scanning for CocoaPods `*.podspec`
+26. ~~Manifest scanning for CocoaPods `*.podspec`
     (`s.dependency 'Name'`, incl. subspec-scoped
-    `ss.dependency`); metric: same labeled-fixture recall/FP
-    discipline, own `s.name`/summary/comment traps.
+    `ss.dependency`).~~ Done 2026-12-26 (iteration 24; fixture
+    recall 0/8 → 8/8 incl. platform-scoped and `*.podspec.json`
+    trunk form, clean fixtures 0 FP incl. own-name/summary/
+    comment/interpolation traps).
+27. Manifest scanning for Conda `environment.yml`/`environment.yaml`
+    (`dependencies:` incl. nested `pip:` list); metric: same
+    labeled-fixture recall/FP discipline, own name/comment traps,
+    conda names scoped.
