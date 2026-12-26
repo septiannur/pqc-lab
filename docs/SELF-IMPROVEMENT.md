@@ -104,8 +104,15 @@ Every iteration records, before implementation:
     0/5 → 5/5, clean fixture 0 FP incl. own-name/summary/comment
     traps; `add_development_dependency` labeled `development`,
     runtime wins on duplicates).
-18. Manifest scanning for NuGet `*.csproj`
+18. ~~Manifest scanning for NuGet `*.csproj`
     (`<PackageReference Include=...>`, pairing .NET crypto
-    libraries such as BouncyCastle); metric: same labeled-fixture
-    recall/FP discipline, own-assembly-name/comment handling
-    stated, known-library additions verified against NuGet names.
+    libraries such as BouncyCastle).~~ Done 2026-12-26
+    (iteration 16; fixture recall 0/5 → 5/5, clean fixture 0 FP
+    incl. own-assembly/comment/ProjectReference/Remove traps;
+    `Update=` kept direct, `PrivateAssets="all"` direct).
+19. Manifest scanning for .NET central package management
+    (`Directory.Packages.props` `<PackageVersion>`), legacy
+    `packages.config`, and `*.fsproj`/`*.vbproj`; metric: same
+    labeled-fixture recall/FP discipline, catalog-vs-applied
+    labeling stated (a declared central version is not proof a
+    project references it).
