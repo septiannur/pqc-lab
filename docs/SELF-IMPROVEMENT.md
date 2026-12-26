@@ -138,6 +138,13 @@ Every iteration records, before implementation:
     fixture 0 FP incl. group-name/File:/comment/modifier-value
     traps; per-project `*.paket.references` included, all labeled
     `direct`).
-23. Manifest scanning for Dart/Flutter `pubspec.yaml` +
-    `pubspec.lock`; metric: same labeled-fixture recall/FP
-    discipline, known-library additions verified against pub.dev.
+23. ~~Manifest scanning for Dart/Flutter `pubspec.yaml` +
+    `pubspec.lock`.~~ Done 2026-12-26 (iteration 21; fixture
+    recall 0/8 → 8/8, clean fixtures 0 FP incl. own-name/comment/
+    nested-source/description traps, Dart names pubspec-scoped;
+    dependencies/overrides `direct`, dev `development`, lockfile
+    direct/development/transitive from the `dependency:` field).
+24. Manifest scanning for SwiftPM `Package.swift` +
+    `Package.resolved`; metric: same labeled-fixture recall/FP
+    discipline, known-library additions verified against their
+    official repos.
