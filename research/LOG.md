@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 19: *.nuspec + Paket (backlog #21)
+- Hypothesis: .NET packages whose crypto dependencies are declared
+  only in a NuGet package manifest (`*.nuspec`, incl. target-framework
+  `<group>`-scoped dependencies) or managed by Paket
+  (`paket.dependencies` / `paket.lock`) are invisible to manifest
+  scanning.
+- Metric: labeled fixture recall before vs after (9 vulnerable/
+  medium deps across the three formats, incl. group-scoped nuspec
+  deps, an indented Paket group member, a `clitool` line and a
+  GROUP-section lock entry), 0 false positives on clean fixtures
+  incl. own package id/description, commented-out/token ids,
+  version-string and trailing-comment mentions, Paket file deps and
+  source/group names, nested lock mentions and a GITHUB lock
+  section; direct/lockfile-resolved labeling stated; full test
+  suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 52/52. `src/pqc_lab/manifests.py`: `*.nuspec` matched on
+  `<dependency id=...>` only (plain or group-scoped), labeled
+  `direct`; `paket.dependencies` matched on `nuget`/`clitool` line
+  ids (top level or indented group members), labeled `direct`;
+  `paket.lock` matched on 4-space `Id (version)` entries under
+  NUGET sections, labeled `lockfile-resolved` (the lockfile
+  records no direct/transitive split — that lives in
+  paket.dependencies/paket.references), deeper-indented dependency
+  mentions and GITHUB/GIST/GIT/HTTP file-dependency sections never
+  flag. Caveats unchanged: library presence ≠ algorithm used;
+  `paket.references` remains (backlog #22).
+
 ## 2026-12-26 — Iteration 18: packages.lock.json + project.assets.json + Directory.Build.* (backlog #20)
 - Hypothesis: .NET projects whose crypto dependencies appear only in
   NuGet's resolved lockfiles (`packages.lock.json`,
