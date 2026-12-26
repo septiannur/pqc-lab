@@ -12,6 +12,19 @@ Shor-vulnerable public-key families the scanner flags ``high`` (0 =
 meets no NIST PQC security category). Legacy hashes and generic
 library/PQC-signal labels get no level claim, because the scanner does
 not know the parameter set actually used.
+
+Iteration 28: a ``key_inventory.inventory()`` report can be merged in
+(``to_cbom(report, inventory=...)``) or exported alone
+(``inventory_to_cbom(...)``). Each inventoried certificate becomes a
+``certificate`` component and each public/SSH key a
+``related-crypto-material`` component of type ``public-key``, both
+referencing a deduplicated ``algorithm`` component, so asset counts in
+the CBOM match the inventory exactly and every ref resolves. Exact
+PQC parameter sets (ML-KEM-768, ML-DSA-65, SLH-DSA-...-128s, ...) carry
+their NIST security category; unknown OIDs carry no level claim.
+Certificate subject/issuer/validity are not extracted by the
+inventory, so those ``certificateProperties`` fields stay absent
+rather than invented.
 """
 from __future__ import annotations
 
@@ -43,8 +56,164 @@ def _primitive(algorithm: str) -> str:
     return "other"
 
 
-def to_cbom(report: dict, *, timestamp: str | None = None) -> dict:
-    """Convert a ``scanner.scan()`` report dict to a CycloneDX 1.6 CBOM."""
+# Exact PQC parameter set -> NIST security category (FIPS 203/204/205).
+_PQC_LEVELS: dict[str, int] = {
+    "ML-KEM-512": 1, "ML-KEM-768": 3, "ML-KEM-1024": 5,
+    "ML-DSA-44": 2, "ML-DSA-65": 3, "ML-DSA-87": 5,
+}
+
+
+def _asset_primitive(algorithm: str) -> str:
+    if algorithm.startswith("ML-KEM"):
+        return "kem"
+    if algorithm.startswith(("ML-DSA", "SLH-DSA", "XMSS", "Ed25519",
+                             "Ed448", "ECDSA", "DSA")):
+        return "signature"
+    if algorithm in ("RSA",):
+        return "pke"
+    if algorithm in ("RSA-PSS", "RSASSA-PSS") or "WithRSA" in algorithm \
+            or algorithm.startswith("ecdsa-with"):
+        return "signature"
+    if algorithm.startswith(("X25519", "X448", "DH")):
+        return "key-agree"
+    if algorithm.startswith("EC "):
+        return "other"  # EC key: ECDSA vs ECDH use is not recorded
+    return _primitive(algorithm)
+
+
+def _asset_level(algorithm: str, vulnerable) -> int | None:
+    if vulnerable is True:
+        return 0
+    if algorithm in _PQC_LEVELS:
+        return _PQC_LEVELS[algorithm]
+    if algorithm.startswith("SLH-DSA"):
+        for bits, level in (("128", 1), ("192", 3), ("256", 5)):
+            if f"-{bits}" in algorithm:
+                return level
+    return None  # unknown / unparameterised: no level claim
+
+
+def _algorithm_component(algorithm: str, vulnerable) -> dict:
+    props: dict = {"primitive": _asset_primitive(algorithm)}
+    level = _asset_level(algorithm, vulnerable)
+    if level is not None:
+        props["nistQuantumSecurityLevel"] = level
+    return {
+        "type": "cryptographic-asset",
+        "bom-ref": f"crypto/algorithm/{_slug(algorithm)}",
+        "name": algorithm,
+        "cryptoProperties": {
+            "assetType": "algorithm",
+            "algorithmProperties": props,
+        },
+        "properties": [
+            {"name": "pqc-lab:quantum-vulnerable",
+             "value": {True: "true", False: "false", None: "unknown"}[vulnerable]},
+            {"name": "pqc-lab:source", "value": "key-inventory"},
+        ],
+    }
+
+
+def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[dict]:
+    """Certificate/key components + any algorithm components not present.
+
+    ``existing_refs`` maps algorithm name -> bom-ref already emitted
+    (e.g. from scanner findings); it is updated in place.
+    """
+    components: list[dict] = []
+
+    def algorithm_ref(algorithm: str, vulnerable) -> str:
+        if algorithm not in existing_refs:
+            comp = _algorithm_component(algorithm, vulnerable)
+            existing_refs[algorithm] = comp["bom-ref"]
+            components.append(comp)
+        return existing_refs[algorithm]
+
+    for i, asset in enumerate(inventory.get("assets", [])):
+        algorithm = asset["algorithm"]
+        vulnerable = asset.get("quantum_vulnerable")
+        ref = algorithm_ref(algorithm, vulnerable)
+        kind = asset.get("kind", "public-key")
+        properties = [
+            {"name": "pqc-lab:kind", "value": kind},
+            {"name": "pqc-lab:algorithm", "value": algorithm},
+            {"name": "pqc-lab:quantum-vulnerable",
+             "value": {True: "true", False: "false", None: "unknown"}[vulnerable]},
+            {"name": "pqc-lab:file", "value": str(asset.get("file", ""))},
+        ]
+        for field in ("oid", "ssh_type", "curve", "key_bits",
+                      "public_key_bytes", "signature_algorithm",
+                      "signature_oid"):
+            if field in asset:
+                properties.append({"name": f"pqc-lab:{field.replace('_', '-')}",
+                                   "value": str(asset[field])})
+        if kind == "certificate":
+            # The subject key is its own related-crypto-material
+            # component so subjectPublicKeyRef points at key material,
+            # not at the algorithm component.
+            key_ref = f"crypto/certificate-subject-key/{i}-{_slug(algorithm)}"
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": key_ref,
+                "name": f"{algorithm} subject public key "
+                        f"({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "public-key", "algorithmRef": ref},
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+            cert_props: dict = {"certificateFormat": "X.509",
+                                "subjectPublicKeyRef": key_ref}
+            suffix = str(asset.get("file", "")).rsplit(".", 1)
+            if len(suffix) == 2 and suffix[1] and "/" not in suffix[1]:
+                cert_props["certificateExtension"] = suffix[1]
+            if asset.get("signature_algorithm"):
+                cert_props["signatureAlgorithmRef"] = algorithm_ref(
+                    asset["signature_algorithm"],
+                    True if vulnerable is True else None)
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/certificate/{i}-{_slug(algorithm)}",
+                "name": f"{algorithm} certificate ({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "certificate",
+                    "certificateProperties": cert_props,
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+        else:
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/public-key/{i}-{_slug(algorithm)}",
+                "name": f"{algorithm} public key ({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "public-key",
+                        "algorithmRef": ref,
+                    },
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+    return components
+
+
+def to_cbom(report: dict, *, timestamp: str | None = None,
+            inventory: dict | None = None) -> dict:
+    """Convert a ``scanner.scan()`` report dict to a CycloneDX 1.6 CBOM.
+
+    With ``inventory`` (a ``key_inventory.inventory()`` report), each
+    certificate/key asset is emitted alongside the algorithm
+    components; algorithm components are deduplicated by name.
+    """
     grouped: dict[str, list[dict]] = {}
     for finding in report.get("findings", []):
         grouped.setdefault(finding["algorithm"], []).append(finding)
@@ -78,6 +247,10 @@ def to_cbom(report: dict, *, timestamp: str | None = None) -> dict:
             ],
         })
 
+    if inventory is not None:
+        existing = {c["name"]: c["bom-ref"] for c in components}
+        components.extend(_asset_components(inventory, existing))
+
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
@@ -93,7 +266,13 @@ def to_cbom(report: dict, *, timestamp: str | None = None) -> dict:
             "properties": [
                 {"name": "pqc-lab:readiness-score", "value": str(report.get("readiness_score", ""))},
                 {"name": "pqc-lab:caveat", "value": str(report.get("caveat", ""))},
-            ],
+            ] + ([{"name": "pqc-lab:key-inventory-summary",
+                   "value": ", ".join(
+                       f"{k}={v}" for k, v in
+                       inventory.get("summary", {}).items())},
+                  {"name": "pqc-lab:key-inventory-caveat",
+                   "value": str(inventory.get("caveat", ""))}]
+                 if inventory is not None else []),
         },
         "components": components,
         "dependencies": [
@@ -103,3 +282,11 @@ def to_cbom(report: dict, *, timestamp: str | None = None) -> dict:
             }
         ],
     }
+
+
+def inventory_to_cbom(inventory: dict, *, timestamp: str | None = None) -> dict:
+    """Export a ``key_inventory.inventory()`` report alone as a CBOM."""
+    return to_cbom(
+        {"target": inventory.get("target", "key-inventory"),
+         "findings": [], "readiness_score": "", "caveat": ""},
+        timestamp=timestamp, inventory=inventory)

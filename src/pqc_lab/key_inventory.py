@@ -314,11 +314,18 @@ def main(argv: list[str] | None = None) -> int:
                     "them quantum-vulnerable vs post-quantum.")
     p.add_argument("target", help="File or directory to inventory")
     p.add_argument("--json", dest="json_out", help="Write JSON report here")
+    p.add_argument("--cbom", dest="cbom_out",
+                   help="Write CycloneDX 1.6 CBOM (certificate/key assets) here")
     args = p.parse_args(argv)
     report = inventory(args.target)
     if args.json_out:
         Path(args.json_out).write_text(
             json.dumps(report, indent=2), encoding="utf-8")
+    if args.cbom_out:
+        from .cbom import inventory_to_cbom
+
+        Path(args.cbom_out).write_text(
+            json.dumps(inventory_to_cbom(report), indent=2), encoding="utf-8")
     print(json.dumps(report["summary"], indent=2))
     for asset in report["assets"]:
         flag = {True: "VULNERABLE", False: "PQC", None: "UNKNOWN"}[

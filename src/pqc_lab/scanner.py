@@ -126,8 +126,11 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.md_out).write_text(to_markdown(report), encoding="utf-8")
     if args.cbom_out:
         from .cbom import to_cbom
+        from .key_inventory import inventory
 
-        Path(args.cbom_out).write_text(json.dumps(to_cbom(report), indent=2), encoding="utf-8")
+        Path(args.cbom_out).write_text(
+            json.dumps(to_cbom(report, inventory=inventory(args.target)),
+                       indent=2), encoding="utf-8")
     print(json.dumps({"readiness_score": report["readiness_score"], **report["summary"]}, indent=2))
     return 0
 
