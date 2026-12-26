@@ -3,6 +3,32 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 13: poetry.lock + composer.lock + Gemfile.lock (backlog #15)
+- Hypothesis: Python/Poetry, PHP/Composer and Ruby/Bundler projects
+  whose crypto dependencies appear only in `poetry.lock`/
+  `composer.lock`/`Gemfile.lock` are invisible to manifest scanning,
+  including transitive exposure those lockfiles record.
+- Metric: labeled fixture recall before vs after (8 vulnerable/medium
+  + 1 PQC-info deps across the three formats), 0 false positives on
+  clean fixtures incl. description/dependency-table/require-key
+  mentions, a PATH-section own gem named like a library, nested
+  dependency lines and DEPENDENCIES-only names; direct/transitive
+  labeling where the format records it; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 40/40. `src/pqc_lab/manifests.py`: `poetry.lock` matched on
+  `[[package]]` names only (TOML, regex fallback), labeled
+  `lockfile-resolved` (direct/transitive not recorded);
+  `composer.lock` matched on `packages`/`packages-dev` entry names
+  only, also `lockfile-resolved`; `Gemfile.lock` matched on 4-space
+  GEM/GIT `specs:` entries (PATH own/local gems skipped, 6-space
+  nested lines ignored), DEPENDENCIES marks `direct`, other resolved
+  gems `transitive`. New known libraries: phpseclib/phpseclib,
+  mdanter/ecc, simplito/elliptic-php, paragonie/sodium_compat,
+  ed25519, rbnacl, rbsecp256k1, eth, jwt. Caveats unchanged: library
+  presence ≠ algorithm used; `composer.json`/`Gemfile` direct
+  manifests remain (backlog #16).
+
 ## 2026-12-26 — Iteration 12: go.sum + yarn.lock + pnpm-lock.yaml (backlog #14)
 - Hypothesis: Go, Yarn and pnpm projects whose crypto dependencies
   appear only in `go.sum`/`yarn.lock`/`pnpm-lock.yaml` are invisible
