@@ -3,6 +3,40 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 18: packages.lock.json + project.assets.json + Directory.Build.* (backlog #20)
+- Hypothesis: .NET projects whose crypto dependencies appear only in
+  NuGet's resolved lockfiles (`packages.lock.json`,
+  `project.assets.json`) or in shared MSBuild files
+  (`Directory.Build.props`/`Directory.Build.targets`, auto-imported
+  into every project below them) are invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (9 vulnerable/
+  medium deps across the four formats, incl. direct-under-one-TFM,
+  semicolon item lists and a conditioned shared reference), 0 false
+  positives on clean fixtures incl. dependency-map/version-string
+  mentions, own project name and project-type entries, and inert
+  MSBuild items; direct/transitive/shared labeling stated; full
+  test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 50/50. `src/pqc_lab/manifests.py`: `packages.lock.json`
+  matched on `dependencies.<tfm>` entry keys, type Direct →
+  `direct`, Transitive/CentralTransitive → `transitive`, missing
+  type → `lockfile-resolved`; `project.assets.json` matched on
+  `project.frameworks.*.dependencies` (target Package → `direct`,
+  target Project skipped) plus type-package `targets`/`libraries`
+  entries (resolved but not direct → `transitive`, type-project
+  entries never flag); `Directory.Build.props`/`targets`
+  `<PackageReference Include>` labeled `shared-direct` (applies to
+  every project under the directory; Condition= still counts),
+  while `Update=` (modifies a project-declared reference),
+  `<PackageVersion>` and `<GlobalPackageReference>` (inert outside
+  `Directory.Packages.props`), property expressions, comments and
+  `Remove=` never flag. MSBuild semicolon item lists
+  (`Include="A;B"`) now split in all NuGet XML parsers. Caveats
+  unchanged: library presence ≠ algorithm used; a nearer
+  `Directory.Build.*` shadowing a shared file for some projects is
+  not modeled; `*.nuspec`/Paket remain (backlog #21).
+
 ## 2026-12-26 — Iteration 17: Directory.Packages.props + packages.config + fsproj/vbproj (backlog #19)
 - Hypothesis: .NET projects declaring crypto dependencies only via
   central package management (`Directory.Packages.props`
