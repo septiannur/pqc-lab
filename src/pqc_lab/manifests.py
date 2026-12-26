@@ -5,7 +5,8 @@ Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj/*.fsproj/*.vbproj,
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
-legacy packages.config, *.nuspec, Paket paket.dependencies, and lockfiles
+legacy packages.config, *.nuspec, Paket paket.dependencies/
+paket.references (incl. per-project *.paket.references), and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
@@ -87,7 +88,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -970,6 +971,33 @@ def _parse_paket_lock(text: str, rel: str) -> list[dict]:
     return _emit(names_kinds, text, rel)
 
 
+def _parse_paket_references(text: str, rel: str) -> list[dict]:
+    """Paket paket.references (and per-project
+    <Project>.paket.references, which overrides the directory file):
+    each line's first token is a NuGet package id this project
+    directly references (versions live in paket.lock), at top level
+    or indented inside a `group <name>` block; trailing modifiers
+    (`copy_local:`, `framework:`, `aliases:`, ...) are options, not
+    packages. The `group` name itself, `File: <path>` single-file
+    references (not NuGet ids, even when the file is named like a
+    library) and `//`/`#` comments never flag."""
+    out, seen = [], set()
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith(("//", "#")):
+            continue
+        if re.match(r"(?:group\s|file\s*:)", line, flags=re.I):
+            continue
+        m = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-+]*)", line)
+        if not m or _norm(m.group(1)) in seen:
+            continue
+        seen.add(_norm(m.group(1)))
+        f = _finding(m.group(1), rel, i, "direct")
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -999,6 +1027,7 @@ _PARSERS = {
     "directory.build.targets": _parse_directory_build,
     "paket.dependencies": _parse_paket_dependencies,
     "paket.lock": _parse_paket_lock,
+    "paket.references": _parse_paket_references,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
@@ -1019,6 +1048,9 @@ def scan_manifests(root: str | Path) -> list[dict]:
             parser = _parse_dotnet_project
         if parser is None and path.name.lower().endswith(".nuspec"):
             parser = _parse_nuspec
+        if parser is None and path.name.lower().endswith(
+                ".paket.references"):
+            parser = _parse_paket_references
         if not parser or not path.is_file():
             continue
         try:
