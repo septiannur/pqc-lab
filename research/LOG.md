@@ -3,6 +3,28 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 14: composer.json + Gemfile (backlog #16)
+- Hypothesis: PHP/Ruby projects whose crypto dependencies appear only
+  in the direct manifests `composer.json`/`Gemfile` (no lockfile
+  committed, or lockfile not yet generated) are invisible to manifest
+  scanning.
+- Metric: labeled fixture recall before vs after (7 vulnerable/medium
+  deps across both formats), 0 false positives on clean fixtures
+  incl. the project's own composer `name`, description/`suggest`/
+  `conflict` mentions, a commented-out gem and a `path:` local gem;
+  full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/7 findings on the fixture, after: 7/7,
+  all labeled `direct`, suite 42/42. `src/pqc_lab/manifests.py`:
+  `composer.json` matched on `require`/`require-dev` keys only;
+  `Gemfile` matched on `gem 'name'` declarations incl. `group`
+  blocks and parenthesized form, comments ignored, same-line
+  `path:` local gems skipped, `git:` gems kept. Caveats unchanged:
+  library presence ≠ algorithm used; the Gemfile `gemspec`
+  directive's dependencies live in the `.gemspec` file and remain
+  unparsed (backlog #17), as does a `path:` option wrapped onto a
+  following line.
+
 ## 2026-12-26 — Iteration 13: poetry.lock + composer.lock + Gemfile.lock (backlog #15)
 - Hypothesis: Python/Poetry, PHP/Composer and Ruby/Bundler projects
   whose crypto dependencies appear only in `poetry.lock`/
