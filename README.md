@@ -41,7 +41,7 @@ It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfi
 `Directory.Packages.props`, `Directory.Build.props`/`Directory.Build.targets`,
 legacy `packages.config`, `*.nuspec`, Paket `paket.dependencies`/
 `paket.references` (incl. per-project `*.paket.references`), Dart/Flutter
-`pubspec.yaml`, SwiftPM `Package.swift`, CocoaPods `Podfile`, and lockfiles
+`pubspec.yaml`, SwiftPM `Package.swift`, CocoaPods `Podfile`/`*.podspec`/`*.podspec.json`, and lockfiles
 `Pipfile.lock`/`package-lock.json`/
 `Cargo.lock`/`go.sum`/`yarn.lock`/`pnpm-lock.yaml`/`poetry.lock`/
 `composer.lock`/`Gemfile.lock`/`packages.lock.json`/`project.assets.json`/
