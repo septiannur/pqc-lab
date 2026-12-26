@@ -3,6 +3,31 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 11: version catalogs + lockfiles (backlog #13)
+- Hypothesis: projects whose crypto dependencies appear only in a
+  Gradle version catalog or a resolved lockfile (Pipfile.lock,
+  package-lock.json, Cargo.lock) are invisible to manifest scanning,
+  and transitive exposure — the kind a direct-deps-only scan misses —
+  is exactly what lockfiles record.
+- Metric: labeled fixture recall before vs after (8 vulnerable/medium
+  + 2 PQC-info deps across catalog + 3 lockfiles), 0 false positives
+  on clean fixtures incl. plugin-alias and workspace-root traps,
+  transitive deps labeled as such; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/10 findings on the fixture, after: 10/10,
+  suite 35/35. `src/pqc_lab/manifests.py`: catalog `[libraries]` only
+  (`{group, name}`, `{module = "g:a"}`, plain `"g:a:v"`; `[plugins]`/
+  `[bundles]`/`[versions]` never self-flag); Pipfile.lock default/
+  develop labeled `lockfile-resolved` (direct vs transitive is not
+  recorded there); package-lock.json root-section names `direct`,
+  other resolved packages (incl. nested `node_modules`) `transitive`,
+  v1 nested-tree format handled; Cargo.lock workspace roots (no
+  `source`) skipped and their dependency list marks `direct`, other
+  registry packages `transitive`. Every manifest finding now carries
+  `dependency_kind`. Caveats unchanged: library presence ≠ algorithm
+  used; a catalog entry is declared, not necessarily applied by any
+  module; `go.sum`/`yarn.lock`/`pnpm-lock.yaml` remain (backlog #14).
+
 ## 2026-12-26 — Iteration 10: Gradle + Pipfile manifest scanning (backlog #12)
 - Hypothesis: Java/Kotlin projects on Gradle (`build.gradle` /
   `build.gradle.kts`) and Python projects on Pipfile are invisible to
