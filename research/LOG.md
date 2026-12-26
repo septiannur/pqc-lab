@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 24: CocoaPods *.podspec (backlog #26)
+- Hypothesis: iOS/macOS libraries whose crypto dependencies are
+  declared only in a CocoaPods `*.podspec` (or its trunk
+  `*.podspec.json` form) are invisible to manifest scanning, even
+  though that is where a pod's own dependency list lives.
+- Metric: labeled fixture recall before vs after (8 vulnerable/
+  medium deps across both forms, incl. a subspec declaration,
+  platform-scoped `s.ios.dependency`, a subspec receiver
+  `ss.dependency`/`ss.osx.dependency(...)` and nested JSON
+  subspec dependencies), 0 false positives on clean fixtures
+  incl. own `s.name`/JSON `name` like a pod, summary/description
+  mentions, a commented-out dependency, `dependency` text inside
+  a `puts` line and an interpolated name; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/8 findings on the fixture, after: 8/8,
+  suite 65/65. `src/pqc_lab/manifests.py`: `*.podspec` matched on
+  line-anchored `<receiver>.dependency 'Name'` (any receiver,
+  optional platform segment ios/osx/macos/tvos/watchos/visionos,
+  parenthesized or not) labeled `direct`, subspecs matched on
+  the root pod; `*.podspec.json` matched on keys of top-level
+  and subspec `dependencies` objects, also `direct`. Pod names
+  reuse iteration 23's CocoaPods-only table. Caveats unchanged:
+  library presence != algorithm used; a name built from a
+  variable/interpolation is not read; a dependency declared via
+  a helper method or `eval` is not read. Conda
+  `environment.yml` remains (backlog #27).
+
 ## 2026-12-26 — Iteration 23: CocoaPods Podfile + Podfile.lock (backlog #25)
 - Hypothesis: iOS/macOS projects whose crypto dependencies are
   declared only in a CocoaPods `Podfile` / resolved in
