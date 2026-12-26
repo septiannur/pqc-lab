@@ -132,6 +132,12 @@ Every iteration records, before implementation:
     recall 0/9 → 9/9, clean fixtures 0 FP incl. own-id/comment/
     file-dep/nested-mention traps; nuspec + paket.dependencies
     `direct`, paket.lock `lockfile-resolved`).
-22. Manifest scanning for `paket.references` (per-project Paket
-    reference lists, incl. `group` blocks and `File:` entries);
-    metric: same labeled-fixture recall/FP discipline.
+22. ~~Manifest scanning for `paket.references` (per-project Paket
+    reference lists, incl. `group` blocks and `File:` entries).~~
+    Done 2026-12-26 (iteration 20; fixture recall 0/6 → 6/6, clean
+    fixture 0 FP incl. group-name/File:/comment/modifier-value
+    traps; per-project `*.paket.references` included, all labeled
+    `direct`).
+23. Manifest scanning for Dart/Flutter `pubspec.yaml` +
+    `pubspec.lock`; metric: same labeled-fixture recall/FP
+    discipline, known-library additions verified against pub.dev.
