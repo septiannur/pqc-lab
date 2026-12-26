@@ -513,3 +513,94 @@ class TestCsproj(unittest.TestCase):
                 '    <Reference Include="BouncyCastle.Cryptography" />\n'
                 '  </ItemGroup>\n</Project>\n', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestDotnetRemaining(unittest.TestCase):
+    """Iteration 17: Directory.Packages.props, packages.config,
+    *.fsproj/*.vbproj (backlog #19)."""
+
+    def test_recall_dotnet_remaining(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Directory.Packages.props").write_text(
+                '<Project>\n'
+                '  <PropertyGroup>\n'
+                '    <ManagePackageVersionsCentrally>true'
+                '</ManagePackageVersionsCentrally>\n'
+                '  </PropertyGroup>\n'
+                '  <ItemGroup>\n'
+                '    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.4.0" />\n'
+                "    <PackageVersion Update='NBitcoin' Version='7.0.0' />\n"
+                '    <PackageVersion Include="Newtonsoft.Json" Version="13.0.3" />\n'
+                '    <GlobalPackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.0.0" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "packages.config").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n<packages>\n'
+                '  <package id="Portable.BouncyCastle" version="1.9.0" targetFramework="net48" />\n'
+                '  <package id="NBitcoin.Secp256k1" version="3.0.0" targetFramework="net48" developmentDependency="true" />\n'
+                '  <package id="Newtonsoft.Json" version="13.0.3" targetFramework="net48" />\n'
+                '</packages>\n', encoding="utf-8")
+            Path(tmp, "app.fsproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n'
+                '    <PackageReference Include="NSec.Cryptography" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "app.vbproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n'
+                '    <PackageReference Include="Sodium.Core" Version="1.3.0" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 7, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            # Central version = catalog, not proof of reference;
+            # GlobalPackageReference applies everywhere = direct.
+            self.assertEqual(
+                kinds[("Directory.Packages.props",
+                       "BouncyCastle.Cryptography")], "catalog")
+            self.assertEqual(
+                kinds[("Directory.Packages.props", "NBitcoin")], "catalog")
+            self.assertEqual(
+                kinds[("Directory.Packages.props",
+                       "Microsoft.IdentityModel.Tokens")], "direct")
+            self.assertEqual(
+                kinds[("packages.config", "Portable.BouncyCastle")],
+                "direct")
+            self.assertEqual(
+                kinds[("packages.config", "NBitcoin.Secp256k1")],
+                "development")
+            self.assertEqual(
+                kinds[("app.fsproj", "NSec.Cryptography")], "direct")
+            self.assertEqual(
+                kinds[("app.vbproj", "Sodium.Core")], "direct")
+
+    def test_clean_dotnet_remaining_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Commented-out / Remove items, own names in descriptions,
+            # ProjectReference paths and a version string naming a
+            # library never flag.
+            Path(tmp, "Directory.Packages.props").write_text(
+                '<Project>\n  <ItemGroup>\n'
+                '    <!-- <PackageVersion Include="NBitcoin" Version="7" /> -->\n'
+                '    <PackageVersion Include="Newtonsoft.Json" Version="13.0.3" />\n'
+                '    <PackageVersion Remove="Sodium.Core" />\n'
+                '    <GlobalPackageReference Remove="NSec.Cryptography" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "packages.config").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n<packages>\n'
+                '  <!-- <package id="NBitcoin" version="7" /> -->\n'
+                '  <package id="Newtonsoft.Json" version="BouncyCastle.Cryptography" targetFramework="net48" />\n'
+                '</packages>\n', encoding="utf-8")
+            Path(tmp, "NBitcoin.fsproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n'
+                '  <PropertyGroup><AssemblyName>NBitcoin</AssemblyName>'
+                '<Description>Sodium.Core helpers</Description>'
+                '</PropertyGroup>\n  <ItemGroup>\n'
+                '    <PackageReference Include="Newtonsoft.Json" />\n'
+                '    <PackageReference Remove="NSec.Cryptography" />\n'
+                '    <ProjectReference Include="../NBitcoin/NBitcoin.fsproj" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "app.vbproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n'
+                '    <!-- <PackageReference Include="Sodium.Core" /> -->\n'
+                '    <PackageReference Include="Newtonsoft.Json" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
