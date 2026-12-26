@@ -370,3 +370,53 @@ class TestPoetryComposerGemfileLocks(unittest.TestCase):
                 "PLATFORMS\n  ruby\n\nDEPENDENCIES\n  ed25519!\n  rake\n",
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestComposerJsonGemfile(unittest.TestCase):
+    """Iteration 14: composer.json + Gemfile direct manifests."""
+
+    def test_recall_composer_json_gemfile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "composer.json").write_text(json.dumps({
+                "name": "acme/app",
+                "require": {"php": ">=8.1",
+                            "phpseclib/phpseclib": "^3.0",
+                            "mdanter/ecc": "^1.0",
+                            "guzzlehttp/guzzle": "^7.0"},
+                "require-dev": {"simplito/elliptic-php": "^1.0",
+                                "phpunit/phpunit": "^10.0"}}),
+                encoding="utf-8")
+            Path(tmp, "Gemfile").write_text(
+                'source "https://rubygems.org"\n'
+                'gem "rails", "~> 7.1"\n'
+                'gem "ed25519", "~> 1.3"\n'
+                'gem("jwt", "~> 2.7")\n'
+                "group :production do\n  gem 'rbnacl'\nend\n"
+                'gem "eth", git: "https://github.com/q9f/eth.rb.git"\n',
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 7, findings)
+            self.assertTrue(all(f["dependency_kind"] == "direct"
+                                for f in findings), findings)
+
+    def test_clean_composer_json_gemfile_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own package name, description/suggest/conflict mentions are
+            # not installed deps; commented gems and path: local gems
+            # never flag.
+            Path(tmp, "composer.json").write_text(json.dumps({
+                "name": "phpseclib/phpseclib",
+                "description": "Uses mdanter/ecc internally",
+                "require": {"php": ">=8.1",
+                            "guzzlehttp/guzzle": "^7.0"},
+                "suggest": {"simplito/elliptic-php": "for EC math"},
+                "conflict": {"paragonie/sodium_compat": "<1.0"}}),
+                encoding="utf-8")
+            Path(tmp, "Gemfile").write_text(
+                'source "https://rubygems.org"\n'
+                '# gem "rbsecp256k1"\n'
+                'gem "rails", "~> 7.1"\n'
+                'gem "eth", path: "vendor/eth"\n'
+                "# ed25519 mentioned in a comment\n",
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
