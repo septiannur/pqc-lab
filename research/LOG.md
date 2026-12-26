@@ -3,6 +3,34 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 25: Conda environment.yml/.yaml (backlog #27)
+- Hypothesis: Python/native projects whose crypto dependencies are
+  declared only in a Conda `environment.yml`/`environment.yaml`
+  (incl. its nested `pip:` sub-list) are invisible to manifest
+  scanning.
+- Metric: labeled fixture recall before vs after (9 vulnerable/
+  medium deps across both filenames, incl. a `channel::` prefix,
+  a version+build string, a quoted spec, flow-style
+  `dependencies: [...]` and nested pip specs), 0 false positives
+  on a clean fixture incl. own env `name:` like a package, a
+  channel/variables/prefix mention, a commented-out dep and a
+  pip `-r` line; native names scoped so they cannot
+  false-positive in other ecosystems; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 68/68. `src/pqc_lab/manifests.py`: top-level
+  `dependencies:` list items (block and flow style) plus the
+  nested `- pip:` sub-list, all labeled `direct`, `channel::`
+  prefixes stripped, version/build/extras suffixes ignored.
+  Native names (openssl/libopenssl/pyopenssl/libsodium/m2crypto/
+  botan/mbedtls/gnutls/libsecp256k1) live in a Conda-only table
+  (tested: an npm `package.json` with those names stays clean);
+  Python names reuse the shared table. Caveats unchanged:
+  library presence != algorithm used; a spec built from a YAML
+  anchor/merge key or a `-r` requirements include is not read
+  (that file is scanned separately if in the tree). `uv.lock`
+  remains (backlog #28).
+
 ## 2026-12-26 — Iteration 24: CocoaPods *.podspec (backlog #26)
 - Hypothesis: iOS/macOS libraries whose crypto dependencies are
   declared only in a CocoaPods `*.podspec` (or its trunk
