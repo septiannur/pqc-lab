@@ -4,7 +4,8 @@ Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), and lockfiles (Pipfile.lock, package-lock.json,
-Cargo.lock) to the quantum-vulnerable (or post-quantum)
+Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml) to the
+quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
 does not prove post-quantum readiness (stdlib crypto is invisible here).
@@ -61,7 +62,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock"}  # plus *.versions.toml
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml"}  # plus *.versions.toml
 
 
 def _norm(name: str) -> str:
@@ -409,6 +410,132 @@ def _parse_cargo_lock(text: str, rel: str) -> list[dict]:
     return _emit(pairs, text, rel)
 
 
+def _parse_go_sum(text: str, rel: str) -> list[dict]:
+    """go.sum: '<module> <version>[/go.mod] h1:...' lines. The full
+    module path is matched (a module merely ending in a library name
+    never flags); direct vs transitive is not recorded, so findings
+    are labeled lockfile-resolved. The /go.mod hash lines dedupe."""
+    names = []
+    for raw in text.splitlines():
+        m = re.match(r"^(\S+)\s+v[^\s/]+(?:/go\.mod)?\s+h1:", raw.strip())
+        if m:
+            names.append(m.group(1))
+    return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+
+def _yarn_entry_name(header: str) -> str | None:
+    """First descriptor of a yarn.lock entry header -> package name.
+    Handles v1 'elliptic@^6.5.0:' / '"@noble/post-quantum@^0.2.0":'
+    and Berry '"elliptic@npm:^6.5.0":'. Workspace entries (the
+    project's own packages) return None so they never self-flag."""
+    first = header.strip().rstrip(":").split(",")[0].strip().strip('"\'')
+    if "@workspace:" in first or first == "__metadata":
+        return None
+    m = re.match(r"(@[^/]+/[^@]+|[^@]+)@", first)
+    return m.group(1) if m else None
+
+
+def _parse_yarn_lock(text: str, rel: str) -> list[dict]:
+    """yarn.lock v1 and Berry (v2+). Only column-0 entry headers are
+    authoritative (names inside dependencies: blocks would double
+    count). Berry workspace entries record direct dependencies, so
+    other resolved packages are transitive; v1 records no root, so
+    findings are labeled lockfile-resolved."""
+    names: list[str] = []
+    direct: set[str] = set()
+    in_workspace = False
+    in_ws_deps = False
+    for raw in text.splitlines():
+        if raw and not raw[0].isspace() and raw.rstrip().endswith(":"):
+            in_workspace = "@workspace:" in raw
+            in_ws_deps = False
+            name = _yarn_entry_name(raw)
+            if name:
+                names.append(name)
+            continue
+        if in_workspace:
+            if re.match(r"^\s{2}dependencies:\s*$", raw):
+                in_ws_deps = True
+                continue
+            if in_ws_deps:
+                m = re.match(r"^\s{4}(\"?@?[\w./-]+\"?)\s*:", raw)
+                if m:
+                    direct.add(_norm(m.group(1).strip('"')))
+                elif raw.strip():
+                    in_ws_deps = False
+    if direct:
+        pairs = [(n, "direct" if _norm(n) in direct else "transitive")
+                 for n in names]
+    else:
+        pairs = [(n, "lockfile-resolved") for n in names]
+    return _emit(pairs, text, rel)
+
+
+def _pnpm_package_name(key: str) -> str | None:
+    """pnpm packages: key -> name. v9 'elliptic@6.5.7' /
+    "'@noble/post-quantum@0.2.0'", peer suffix '(...)' stripped;
+    v5 '/elliptic/6.5.7' / '/@noble/post-quantum/0.2.0'."""
+    key = key.strip().strip('"\'')
+    if key.startswith("/"):
+        parts = key[1:].split("/")
+        if key.startswith("/@") and len(parts) >= 2:
+            return "/".join(parts[:2])
+        return parts[0] or None
+    key = key.split("(", 1)[0]
+    m = re.match(r"(@[^/]+/[^@]+|[^@]+)@", key)
+    return m.group(1) if m else None
+
+
+def _parse_pnpm_lock(text: str, rel: str) -> list[dict]:
+    """pnpm-lock.yaml (v5-v9), indentation-scoped, no YAML library.
+    Direct deps come from importers.*.dependencies/devDependencies
+    (v6+) or top-level dependencies/devDependencies (v5); resolved
+    packages: entries not in that set are transitive. Specifier
+    values and snapshot dependency lists never self-flag."""
+    direct: set[str] = set()
+    resolved: list[str] = []
+    section = None        # top-level key
+    in_importer_deps = False
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        stripped = raw.strip()
+        if indent == 0 and stripped.endswith(":"):
+            section = stripped[:-1].strip('"\'')
+            in_importer_deps = False
+            continue
+        if section == "importers":
+            if indent == 4 and stripped.rstrip(":") in (
+                    "dependencies", "devDependencies",
+                    "optionalDependencies"):
+                in_importer_deps = True
+                continue
+            if indent <= 4:
+                in_importer_deps = False
+            if in_importer_deps and indent == 6 and stripped.endswith(":"):
+                direct.add(_norm(stripped[:-1].strip('"\'')))
+        elif section in ("dependencies", "devDependencies",
+                         "optionalDependencies"):
+            # v5 top-level direct deps: '  elliptic: 6.5.7'
+            if indent == 2:
+                m = re.match(r"(\"?@?[\w./-]+\"?)\s*:", stripped)
+                if m:
+                    direct.add(_norm(m.group(1).strip('"')))
+        elif section == "packages" and indent == 2 and stripped.endswith(":"):
+            name = _pnpm_package_name(stripped[:-1])
+            if name:
+                resolved.append(name)
+    pairs = [(n, "direct" if _norm(n) in direct else "transitive")
+             for n in resolved]
+    # Direct deps with no packages: entry (e.g. link:/workspace:) are
+    # still declared exposure; include them as direct.
+    resolved_norm = {_norm(n) for n in resolved}
+    pairs += [(n, "direct") for n in sorted(direct)
+              if n not in resolved_norm]
+    return _emit(pairs, text, rel)
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -422,6 +549,9 @@ _PARSERS = {
     "pipfile.lock": _parse_pipfile_lock,
     "package-lock.json": _parse_package_lock,
     "cargo.lock": _parse_cargo_lock,
+    "go.sum": _parse_go_sum,
+    "yarn.lock": _parse_yarn_lock,
+    "pnpm-lock.yaml": _parse_pnpm_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
