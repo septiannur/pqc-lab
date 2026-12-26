@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 21: Dart/Flutter pubspec.yaml + pubspec.lock (backlog #23)
+- Hypothesis: Dart/Flutter projects whose crypto dependencies are
+  declared only in `pubspec.yaml` / resolved in `pubspec.lock` are
+  invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (8 vulnerable/
+  medium deps across both formats, incl. git-sourced, dev and
+  dependency-override forms), 0 false positives on clean fixtures
+  incl. own package name/description, commented-out deps, nested
+  source keys/paths, nested lockfile description names and the
+  `sdks:` section; generic Dart names scoped so they cannot
+  false-positive in other ecosystems; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/8 findings on the fixture, after: 8/8,
+  suite 57/57. `src/pqc_lab/manifests.py`: `pubspec.yaml` matched
+  on keys directly under `dependencies:`/`dependency_overrides:`
+  (`direct`) and `dev_dependencies:` (`development`, direct wins
+  on duplicates), indentation-scoped without a YAML library;
+  `pubspec.lock` matched on 2-space keys under `packages:` with
+  the `dependency:` field deciding direct/development/transitive.
+  Dart package names (pointycastle, encrypt, pinenacl, fast_rsa,
+  basic_utils, sodium, cryptography_max — verified against pub.dev
+  package pages 2026-12-26) live in a pubspec-only table, since
+  names like `encrypt`/`sodium` are generic enough to
+  false-positive elsewhere (tested: an npm `package.json` with
+  those names stays clean). Caveats unchanged: library presence
+  != algorithm used; a `path:` dependency counts as declared (its
+  own pubspec is scanned separately if in the tree). SwiftPM
+  `Package.swift`/`Package.resolved` remain (backlog #24).
+
 ## 2026-12-26 — Iteration 20: paket.references (backlog #22)
 - Hypothesis: .NET projects whose crypto dependencies are referenced
   per project only via Paket `paket.references` (or the
