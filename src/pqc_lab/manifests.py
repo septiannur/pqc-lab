@@ -5,10 +5,11 @@ Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj/*.fsproj/*.vbproj,
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
-legacy packages.config, and lockfiles
+legacy packages.config, *.nuspec, Paket paket.dependencies, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
-composer.lock, Gemfile.lock, packages.lock.json, project.assets.json) to the
+composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
+paket.lock) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -86,7 +87,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec
 
 
 def _norm(name: str) -> str:
@@ -902,6 +903,73 @@ def _parse_project_assets_json(text: str, rel: str) -> list[dict]:
     return _emit(names_kinds, text, rel)
 
 
+def _parse_nuspec(text: str, rel: str) -> list[dict]:
+    """NuGet package manifest *.nuspec: <dependency id="..."/> under
+    <dependencies>, plain or inside a target-framework <group>, is a
+    direct dependency of the package being described. The package's
+    own <id>/<title>/<description>, version strings, replacement
+    tokens ($...$) and commented-out dependencies never flag."""
+    text = _blank_xml_comments(text)
+    out, seen = [], set()
+    for m in re.finditer(r"<dependency\b([^>]*)>", text, flags=re.I):
+        idm = re.search(r"""\bid\s*=\s*(['"])([^'"]+)\1""", m.group(1),
+                        flags=re.I)
+        if not idm or "$" in idm.group(2) or _norm(idm.group(2)) in seen:
+            continue
+        seen.add(_norm(idm.group(2)))
+        f = _finding(idm.group(2), rel,
+                     text.count("\n", 0, m.start()) + 1, "direct")
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_paket_dependencies(text: str, rel: str) -> list[dict]:
+    """Paket paket.dependencies: `nuget <id> [constraint]` (and
+    `clitool <id>`, a NuGet-packaged CLI tool) lines, at top level
+    or indented inside a `group` block, are direct dependencies.
+    `source`/`group`/`framework:` lines, file dependencies
+    (`github`/`gist`/`git`/`http`) and `//`/`#` comments never
+    flag — only the first token after the keyword is the id, so a
+    trailing comment or version constraint naming a library cannot
+    self-flag."""
+    out, seen = [], set()
+    for i, raw in enumerate(text.splitlines(), 1):
+        m = re.match(r"\s*(?:nuget|clitool)\s+([A-Za-z0-9_.\-+]+)",
+                     raw, flags=re.I)
+        if not m or _norm(m.group(1)) in seen:
+            continue
+        seen.add(_norm(m.group(1)))
+        f = _finding(m.group(1), rel, i, "direct")
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_paket_lock(text: str, rel: str) -> list[dict]:
+    """Paket paket.lock: resolved packages are the 4-space-indented
+    `Id (version)` entries under a NUGET section (incl. after a
+    `specs:` line or a GROUP header). Direct vs transitive is not
+    recorded in the lockfile — that split lives in
+    paket.dependencies/paket.references — so entries are labeled
+    lockfile-resolved. Deeper-indented lines are a package's own
+    dependency mentions (the resolved entry itself is the finding),
+    and GITHUB/GIST/GIT/HTTP sections list file dependencies, not
+    NuGet ids, so neither flags."""
+    names_kinds = []
+    in_nuget = False
+    for raw in text.splitlines():
+        if raw and not raw[0].isspace():
+            in_nuget = raw.strip().upper() == "NUGET"
+            continue
+        if not in_nuget:
+            continue
+        m = re.match(r"    ([A-Za-z0-9_.\-+]+) \(", raw)
+        if m:
+            names_kinds.append((m.group(1), "lockfile-resolved"))
+    return _emit(names_kinds, text, rel)
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -929,6 +997,8 @@ _PARSERS = {
     "project.assets.json": _parse_project_assets_json,
     "directory.build.props": _parse_directory_build,
     "directory.build.targets": _parse_directory_build,
+    "paket.dependencies": _parse_paket_dependencies,
+    "paket.lock": _parse_paket_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
@@ -947,6 +1017,8 @@ def scan_manifests(root: str | Path) -> list[dict]:
         if parser is None and path.name.lower().endswith(
                 (".csproj", ".fsproj", ".vbproj")):
             parser = _parse_dotnet_project
+        if parser is None and path.name.lower().endswith(".nuspec"):
+            parser = _parse_nuspec
         if not parser or not path.is_file():
             continue
         try:
