@@ -167,7 +167,13 @@ Every iteration records, before implementation:
     channel-prefixed, build-string, quoted, flow-style and nested
     pip forms, clean fixture 0 FP incl. own-name/channel/variables/
     prefix/comment traps, native names Conda-scoped).
-28. Manifest scanning for `uv.lock` (`[[package]]` entries pairing
-    `pyproject.toml`); metric: same labeled-fixture recall/FP
-    discipline, root-package/metadata traps, direct/transitive
-    where the format records it.
+28. ~~Manifest scanning for `uv.lock` (`[[package]]` entries pairing
+    `pyproject.toml`).~~ Done 2026-12-26 (iteration 26; fixture
+    recall 0/7 → 7/7 incl. forked-duplicate dedupe, clean fixture
+    0 FP incl. own-root/manifest-member/metadata/nested-mention
+    traps; root deps direct, others transitive, no-root fragment
+    lockfile-resolved).
+29. Manifest scanning for Haskell `stack.yaml` + `cabal.project`/
+    `*.cabal` (`build-depends:`); metric: same labeled-fixture
+    recall/FP discipline, comment/own-package traps, Haskell
+    crypto names scoped to those files.
