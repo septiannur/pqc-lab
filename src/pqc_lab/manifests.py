@@ -7,11 +7,12 @@ build.gradle/build.gradle.kts, Gradle version catalogs
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
 legacy packages.config, *.nuspec, Paket paket.dependencies/
 paket.references (incl. per-project *.paket.references),
-Dart/Flutter pubspec.yaml, SwiftPM Package.swift, and lockfiles
+Dart/Flutter pubspec.yaml, SwiftPM Package.swift, CocoaPods Podfile,
+and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
-paket.lock, pubspec.lock, Package.resolved) to the
+paket.lock, pubspec.lock, Package.resolved, Podfile.lock) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -116,7 +117,24 @@ SWIFT_KNOWN: dict[str, tuple[str, str, str]] = {
     "web3.swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+# CocoaPods pod names (lowercased; subspecs match on the root pod),
+# matched ONLY in Podfile/Podfile.lock: names like Sodium are generic
+# and pod names are not globally unique package names. Verified
+# against official repos/podspecs/CocoaPods pages 2026-12-26.
+POD_KNOWN: dict[str, tuple[str, str, str]] = {
+    "cryptoswift": ("RSA (library)", "medium", "Audit RSA use; replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "swiftyrsa": ("RSA", "high", "Replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "openssl-universal": ("RSA/ECDSA/Ed25519 (library)", "medium", "OpenSSL: audit which algorithms are used; recent OpenSSL supports ML-KEM/ML-DSA/hybrid groups."),
+    "sodium": ("Ed25519/X25519 (library)", "medium", "libsodium bindings (Swift-Sodium): audit which primitives are used; plan ML-DSA + hybrid key exchange."),
+    "web3swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "web3.swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "secp256k1.swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "secp256k1-swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "swift-secp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "joseswift": ("RSA/ECDSA (library)", "medium", "Audit JOSE/JWS signing algorithms; plan ML-DSA migration for asymmetric tokens."),
+}
+
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -1286,6 +1304,90 @@ def _parse_package_resolved(text: str, rel: str) -> list[dict]:
                  SWIFT_KNOWN)
 
 
+def _parse_podfile(text: str, rel: str) -> list[dict]:
+    """CocoaPods Podfile: line-anchored `pod 'Name'` declarations
+    (any target/abstract_target block), labeled direct, matched on
+    the root pod (subspecs `Name/Sub` count as Name). Commented-out
+    declarations, target names and `pod` text inside other lines
+    never flag; a `:path =>`/`path:` local pod is skipped (its own
+    podspec/tree is scanned separately if present), including when
+    the option wraps onto a continuation line; `:git =>` pods kept.
+    A name built from a variable/interpolation is not read."""
+    lines = text.splitlines()
+    out, seen = [], set()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        start = i
+        # Join Ruby continuation lines (trailing comma) so options
+        # wrapped onto the next line are seen with the declaration.
+        while line.rstrip().endswith(",") and i + 1 < len(lines):
+            i += 1
+            line += "\n" + lines[i]
+        i += 1
+        m = re.match(r"""\s*pod\s+(['"])([^'"]+)\1""", line)
+        if not m or "#{" in m.group(2):
+            continue
+        if re.search(r"(?::path\s*=>|\bpath\s*:)", line):
+            continue
+        root = m.group(2).split("/")[0].strip()
+        if not root or _norm(root) in seen:
+            continue
+        seen.add(_norm(root))
+        f = _finding(root, rel, start + 1, "direct", POD_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_podfile_lock(text: str, rel: str) -> list[dict]:
+    """CocoaPods Podfile.lock: 2-space entries under PODS: are the
+    resolved set, 2-space entries under DEPENDENCIES: mark direct
+    (a PODS entry not declared there is transitive). Subspecs match
+    on the root pod, deduped. Nested 4-space dependency lines,
+    SPEC CHECKSUMS / EXTERNAL SOURCES / CHECKOUT OPTIONS sections
+    never self-flag. A DEPENDENCIES entry resolved from a local
+    path (`(from \\`../Name\\`)`) is a local pod and is excluded
+    entirely; `(from \\`https://...\\`)` git pods stay direct."""
+    section = None
+    resolved: dict[str, int] = {}
+    direct: set[str] = set()
+    local: set[str] = set()
+    display: dict[str, str] = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        head = re.match(r"^([A-Z][A-Z ]*):\s*$", line)
+        if head:
+            section = head.group(1).strip()
+            continue
+        if section not in ("PODS", "DEPENDENCIES"):
+            continue
+        m = re.match(r"^  - ([^ (\s]+)", line)
+        if not m:
+            continue
+        root = m.group(1).split("/")[0].strip()
+        key = _norm(root)
+        display.setdefault(key, root)
+        if section == "PODS":
+            resolved.setdefault(key, lineno)
+        else:
+            frm = re.search(r"\(from `([^`]+)`\)", line)
+            if frm and frm.group(1).startswith((".", "/", "~")):
+                local.add(key)
+            else:
+                direct.add(key)
+    out = []
+    for key, lineno in resolved.items():
+        if key in local:
+            continue
+        kind = "direct" if key in direct else "transitive"
+        f = _finding(display[key], rel, lineno, kind, POD_KNOWN)
+        if f:
+            out.append(f)
+    # PODS is authoritative in a generated lockfile: a name only in
+    # DEPENDENCIES (partial/hand-edited lock) is not invented here.
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -1320,6 +1422,8 @@ _PARSERS = {
     "pubspec.lock": _parse_pubspec_lock,
     "package.swift": _parse_package_swift,
     "package.resolved": _parse_package_resolved,
+    "podfile": _parse_podfile,
+    "podfile.lock": _parse_podfile_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
