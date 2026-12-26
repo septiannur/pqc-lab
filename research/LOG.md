@@ -3,6 +3,44 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 22: SwiftPM Package.swift + Package.resolved (backlog #24)
+- Hypothesis: Swift projects whose crypto dependencies are
+  declared only in SwiftPM `Package.swift` / resolved in
+  `Package.resolved` are invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (11 vulnerable/
+  medium deps across both formats, incl. ssh-form URL, registry
+  `id:` form and a v1-format resolved file), 0 false positives on
+  clean fixtures incl. own package name, line/block-commented
+  declarations, a local `path:` package, a `name:` label whose URL
+  points elsewhere, target/product names, a `.package(...)`
+  inside a string literal and a `localSourceControl` pin; Swift
+  identities scoped so they cannot false-positive in other
+  ecosystems; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the initial probe,
+  after: 11/11 on the final fixture, suite 60/60.
+  `src/pqc_lab/manifests.py`: `Package.swift` matched on
+  `.package(url:)` declarations by the identity SwiftPM derives
+  from the URL (repository basename, `.git` stripped), labeled
+  `direct`; registry `.package(id: "scope.name")` matches on the
+  name part; comments blanked string-aware (a `//` inside a URL
+  survives, a commented-out declaration never flags) and
+  string-literal `.package(...)` text never flags.
+  `Package.resolved` matched on pin identity (v1 `object.pins`
+  and v2/v3 `pins`), labeled `lockfile-resolved` (direct/
+  transitive not recorded), `localSourceControl` pins skipped.
+  Swift identities (swift-crypto, CryptoSwift, swift-sodium,
+  swift-secp256k1/secp256k1.swift, SwiftyRSA, web3swift/
+  web3.swift — verified against their official repos
+  2026-12-26) live in a SwiftPM-only table, since identities are
+  repository names, not globally unique package names (tested:
+  an npm `package.json` with those names stays clean). Caveats
+  unchanged: library presence != algorithm used; a `path:`
+  local package is skipped (its own `Package.swift` is scanned
+  separately if in the tree); a URL built from a
+  variable/interpolation is not read. CocoaPods `Podfile`/
+  `Podfile.lock` remain (backlog #25).
+
 ## 2026-12-26 — Iteration 21: Dart/Flutter pubspec.yaml + pubspec.lock (backlog #23)
 - Hypothesis: Dart/Flutter projects whose crypto dependencies are
   declared only in `pubspec.yaml` / resolved in `pubspec.lock` are
