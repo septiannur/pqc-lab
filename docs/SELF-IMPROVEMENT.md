@@ -161,7 +161,13 @@ Every iteration records, before implementation:
     recall 0/8 → 8/8 incl. platform-scoped and `*.podspec.json`
     trunk form, clean fixtures 0 FP incl. own-name/summary/
     comment/interpolation traps).
-27. Manifest scanning for Conda `environment.yml`/`environment.yaml`
-    (`dependencies:` incl. nested `pip:` list); metric: same
-    labeled-fixture recall/FP discipline, own name/comment traps,
-    conda names scoped.
+27. ~~Manifest scanning for Conda `environment.yml`/`environment.yaml`
+    (`dependencies:` incl. nested `pip:` list).~~ Done
+    2026-12-26 (iteration 25; fixture recall 0/9 -> 9/9 incl.
+    channel-prefixed, build-string, quoted, flow-style and nested
+    pip forms, clean fixture 0 FP incl. own-name/channel/variables/
+    prefix/comment traps, native names Conda-scoped).
+28. Manifest scanning for `uv.lock` (`[[package]]` entries pairing
+    `pyproject.toml`); metric: same labeled-fixture recall/FP
+    discipline, root-package/metadata traps, direct/transitive
+    where the format records it.
