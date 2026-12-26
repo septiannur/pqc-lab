@@ -154,7 +154,28 @@ reported `x25519`, 32-byte share) and the hybrid HelloRetryRequest path
 against synthetic RFC 8446-format records; a live hybrid endpoint run is
 still wanted from contributor networks.
 
-### 6. Tests
+### 6. Key inventory — what public keys/certificates are actually here?
+
+```bash
+PYTHONPATH=src python3 -m pqc_lab.key_inventory /path/to/tree --json keys.json
+# exit 1 = quantum-vulnerable assets found, 0 = none, summary on stdout
+```
+
+Stdlib-only DER/SSH parsing: X.509 certificates (subject algorithm +
+signature algorithm), SubjectPublicKeyInfo PEM blocks, and OpenSSH
+public-key lines (`authorized_keys`, `*.pub`) are classified by OID /
+key type as quantum-vulnerable (RSA with modulus size, EC curves,
+Ed25519/Ed448, X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA,
+SLH-DSA by their NIST CSOR OIDs, XMSS), or unknown (never guessed).
+Private-key blocks are counted and skipped without parsing. No
+chain/expiry/revocation validation, and presence in a tree does not
+prove a key is in use. Iteration 27 validated it against real
+OpenSSL 3.0 / ssh-keygen output (9/9 assets, sizes exact;
+`research/2026-12-26-key-inventory-real.json`); PQC-OID classification
+is unit-tested with constructed DER, since this VM's OpenSSL 3.0
+cannot mint ML-DSA certificates.
+
+### 7. Tests
 
 ```bash
 python3 -m unittest discover -s tests -v   # pytest also works
