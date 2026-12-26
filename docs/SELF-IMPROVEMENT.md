@@ -93,6 +93,12 @@ Every iteration records, before implementation:
     `Gemfile.lock`.~~ Done 2026-12-26 (iteration 13; fixture recall
     0/9 → 9/9, clean fixtures 0 FP incl. mention/PATH-own-gem traps;
     Gemfile.lock direct/transitive, poetry/composer lockfile-resolved).
-16. Manifest scanning for `composer.json` and `Gemfile` (direct PHP/
-    Ruby manifests pairing iteration 13's lockfiles); metric: same
-    labeled-fixture recall/FP discipline, comments/groups traps.
+16. ~~Manifest scanning for `composer.json` and `Gemfile` (direct PHP/
+    Ruby manifests pairing iteration 13's lockfiles).~~ Done
+    2026-12-26 (iteration 14; fixture recall 0/7 → 7/7, clean
+    fixtures 0 FP incl. own-name/suggest/conflict/comment/path:
+    traps; `.gemspec` remains).
+17. Manifest scanning for `*.gemspec` (`add_dependency`/
+    `add_runtime_dependency`, pairing the Gemfile `gemspec`
+    directive); metric: same labeled-fixture recall/FP discipline,
+    own-name/comment/`add_development_dependency` handling stated.
