@@ -1296,3 +1296,89 @@ class TestCondaEnv(unittest.TestCase):
                 '"libsodium": "^1.0.0", "botan": "^1.0.0"}}',
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestUvLock(unittest.TestCase):
+    """Iteration 26: uv.lock (backlog #28)."""
+
+    def test_recall_uv_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "uv.lock").write_text(
+                'version = 1\nrequires-python = ">=3.12"\n\n'
+                '[manifest]\nmembers = ["myapp"]\n\n'
+                '[[package]]\nname = "myapp"\nversion = "0.1.0"\n'
+                'source = { editable = "." }\n'
+                'dependencies = [{ name = "cryptography" }, '
+                '{ name = "liboqs-python" }]\n\n'
+                '[package.optional-dependencies]\n'
+                'ssh = [{ name = "paramiko" }]\n\n'
+                '[package.dev-dependencies]\n'
+                'dev = [{ name = "pynacl" }]\n\n'
+                '[package.metadata]\n'
+                'requires-dist = [{ name = "cryptography", '
+                'specifier = ">=42" }]\n\n'
+                '[[package]]\nname = "cryptography"\n'
+                'version = "42.0.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n'
+                'dependencies = [{ name = "ecdsa" }]\n\n'
+                # forked duplicate entry dedupes to one finding
+                '[[package]]\nname = "cryptography"\n'
+                'version = "41.0.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "ecdsa"\nversion = "0.19.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n'
+                'dependencies = [{ name = "coincurve" }]\n\n'
+                '[[package]]\nname = "coincurve"\nversion = "20.0.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "rsa"\nversion = "4.9"\n'
+                'source = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "paramiko"\nversion = "3.4.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "pynacl"\nversion = "1.5.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n\n'
+                '[[package]]\nname = "liboqs-python"\n'
+                'version = "0.10.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 7, findings)
+            kinds = {f["snippet"].split(": ", 1)[1].split(" (")[0]:
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds, {
+                "cryptography": "direct", "liboqs-python": "direct",
+                "paramiko": "direct", "pynacl": "direct",
+                "ecdsa": "transitive", "coincurve": "transitive",
+                "rsa": "transitive"})
+
+    def test_clean_uv_lock_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own root named like a package, manifest member and
+            # metadata/nested-dependency mentions without a resolved
+            # [[package]] entry never flag.
+            Path(tmp, "uv.lock").write_text(
+                'version = 1\n\n[manifest]\n'
+                'members = ["cryptography", "ecdsa"]\n\n'
+                '[[package]]\nname = "cryptography"\n'
+                'version = "0.1.0"\n'
+                'source = { virtual = "." }\n'
+                'dependencies = [{ name = "requests" }]\n\n'
+                '[package.metadata]\n'
+                'requires-dist = [{ name = "rsa", '
+                'specifier = ">=4" }]\n\n'
+                '[[package]]\nname = "requests"\nversion = "2.32.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n'
+                'dependencies = [{ name = "pynacl" }]\n',
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
+
+    def test_uv_lock_without_root_is_lockfile_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "uv.lock").write_text(
+                'version = 1\n\n[[package]]\nname = "ecdsa"\n'
+                'version = "0.19.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertEqual(findings[0]["dependency_kind"],
+                             "lockfile-resolved")
