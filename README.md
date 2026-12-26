@@ -39,10 +39,11 @@ It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfi
 `*.versions.toml`, `composer.json`, `Gemfile`, `*.gemspec`, NuGet
 `*.csproj`/`*.fsproj`/`*.vbproj`,
 `Directory.Packages.props`, `Directory.Build.props`/`Directory.Build.targets`,
-legacy `packages.config`, and lockfiles
+legacy `packages.config`, `*.nuspec`, Paket `paket.dependencies`, and lockfiles
 `Pipfile.lock`/`package-lock.json`/
 `Cargo.lock`/`go.sum`/`yarn.lock`/`pnpm-lock.yaml`/`poetry.lock`/
-`composer.lock`/`Gemfile.lock`/`packages.lock.json`/`project.assets.json` —
+`composer.lock`/`Gemfile.lock`/`packages.lock.json`/`project.assets.json`/
+`paket.lock` —
 findings carry a `dependency_kind` of
 direct/transitive/lockfile-resolved/catalog/development/shared-direct)
 and maps known crypto libraries (e.g. `rsa`,
