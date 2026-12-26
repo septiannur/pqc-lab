@@ -204,3 +204,104 @@ class TestCatalogAndLockfiles(unittest.TestCase):
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestGoSumYarnPnpm(unittest.TestCase):
+    """Iteration 12: go.sum, yarn.lock (v1 + Berry), pnpm-lock.yaml."""
+
+    def test_recall_go_sum_yarn_berry_pnpm9(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "go.sum").write_text(
+                "github.com/ethereum/go-ethereum v1.13.0 h1:abc=\n"
+                "github.com/ethereum/go-ethereum v1.13.0/go.mod h1:def=\n"
+                "golang.org/x/crypto v0.17.0 h1:abc=\n"
+                "filippo.io/edwards25519 v1.1.0 h1:abc=\n"
+                "example.com/clean v1.0.0 h1:abc=\n", encoding="utf-8")
+            Path(tmp, "yarn.lock").write_text(
+                '__metadata:\n  version: 8\n\n'
+                '"x@workspace:.":\n  version: 0.0.0-use.local\n'
+                '  resolution: "x@workspace:."\n  dependencies:\n'
+                '    elliptic: "npm:^6.5.0"\n\n'
+                '"elliptic@npm:^6.5.0":\n  version: 6.5.7\n'
+                '  resolution: "elliptic@npm:6.5.7"\n\n'
+                '"tweetnacl@npm:^1.0.3":\n  version: 1.0.3\n'
+                '  resolution: "tweetnacl@npm:1.0.3"\n\n'
+                '"@noble/post-quantum@npm:^0.2.0":\n  version: 0.2.0\n'
+                '  resolution: "@noble/post-quantum@npm:0.2.0"\n',
+                encoding="utf-8")
+            Path(tmp, "pnpm-lock.yaml").write_text(
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      ethers:\n"
+                "        specifier: ^6.0.0\n        version: 6.0.0\n"
+                "packages:\n  ethers@6.0.0:\n"
+                "    resolution: {integrity: sha512-x}\n"
+                "  elliptic@6.5.7:\n"
+                "    resolution: {integrity: sha512-y}\n"
+                "  ml-kem@0.1.0:\n"
+                "    resolution: {integrity: sha512-z}\n",
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 7, findings)
+            self.assertEqual(len(info), 2, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds[("go.sum", "github.com/ethereum/go-ethereum")],
+                             "lockfile-resolved")
+            self.assertEqual(kinds[("yarn.lock", "elliptic")], "direct")
+            self.assertEqual(kinds[("yarn.lock", "tweetnacl")], "transitive")
+            self.assertEqual(kinds[("pnpm-lock.yaml", "ethers")], "direct")
+            self.assertEqual(kinds[("pnpm-lock.yaml", "elliptic")], "transitive")
+
+    def test_recall_yarn_v1_and_pnpm_v5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "yarn.lock").write_text(
+                '# yarn lockfile v1\n\n'
+                'elliptic@^6.5.0, elliptic@^6.5.4:\n'
+                '  version "6.5.7"\n  resolved "https://example.invalid/e.tgz"\n\n'
+                '"@noble/post-quantum@^0.2.0":\n  version "0.2.0"\n',
+                encoding="utf-8")
+            Path(tmp, "pnpm-lock.yaml").write_text(
+                "lockfileVersion: 5.4\nspecifiers:\n  ethers: ^6.0.0\n"
+                "dependencies:\n  ethers: 6.0.0\npackages:\n"
+                "  /ethers/6.0.0:\n    resolution: {integrity: sha512-x}\n"
+                "  /elliptic/6.5.7:\n    resolution: {integrity: sha512-y}\n"
+                "  /@noble/post-quantum/0.2.0:\n"
+                "    resolution: {integrity: sha512-z}\n",
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 3, findings)  # yarn elliptic, pnpm ethers+elliptic
+            self.assertEqual(len(info), 2, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds[("yarn.lock", "elliptic")], "lockfile-resolved")
+            self.assertEqual(kinds[("pnpm-lock.yaml", "ethers")], "direct")
+            self.assertEqual(kinds[("pnpm-lock.yaml", "elliptic")], "transitive")
+
+    def test_clean_go_sum_yarn_pnpm_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Module path merely ending in a library name; own workspace
+            # package named like a library; clean resolved deps only.
+            Path(tmp, "go.sum").write_text(
+                "github.com/example/elliptic v1.0.0 h1:abc=\n"
+                "example.com/clean v1.0.0/go.mod h1:def=\n", encoding="utf-8")
+            Path(tmp, "yarn.lock").write_text(
+                '__metadata:\n  version: 8\n\n'
+                '"elliptic@workspace:.":\n  version: 0.0.0-use.local\n'
+                '  resolution: "elliptic@workspace:."\n'
+                '  dependencies:\n    express: "npm:^4.0.0"\n\n'
+                '"express@npm:^4.0.0":\n  version: 4.0.0\n'
+                '  resolution: "express@npm:4.0.0"\n', encoding="utf-8")
+            Path(tmp, "pnpm-lock.yaml").write_text(
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      express:\n"
+                "        specifier: ^4.0.0\n        version: 4.0.0\n"
+                "packages:\n  express@4.0.0:\n"
+                "    resolution: {integrity: sha512-x}\n"
+                "  elliptic-curve@1.0.0:\n"
+                "    resolution: {integrity: sha512-y}\n",
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
