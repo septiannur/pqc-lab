@@ -3,7 +3,7 @@
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
-(*.versions.toml), composer.json, Gemfile, *.gemspec, and lockfiles
+(*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock) to the
@@ -67,6 +67,15 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "rbsecp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
     "eth": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
     "jwt": ("RSA/ECDSA (library)", "medium", "Audit JWT signing algorithms; plan ML-DSA migration for asymmetric tokens."),
+    # NuGet (.NET package ids, case-insensitive)
+    "bouncycastle.cryptography": ("RSA/ECDSA/Ed25519 (library)", "medium", "Bouncy Castle: audit which algorithms are used; it also ships ML-KEM/ML-DSA in recent versions."),
+    "portable.bouncycastle": ("RSA/ECDSA/Ed25519 (library)", "medium", "Bouncy Castle (old portable): audit algorithms; upgrade for ML-KEM/ML-DSA support."),
+    "nbitcoin": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "nbitcoin.secp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "nethereum.signer": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "nsec.cryptography": ("Ed25519/X25519 (library)", "medium", "Audit which primitives are used; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    "sodium.core": ("Ed25519/X25519 (library)", "medium", "Audit which primitives are used; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    "microsoft.identitymodel.tokens": ("RSA/ECDSA (library)", "medium", "Audit token signing algorithms; plan ML-DSA migration for asymmetric tokens."),
     # Post-quantum libraries (positive signal, no score deduction)
     "liboqs-python": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
     "pqcrypto": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
@@ -75,7 +84,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml, *.gemspec
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml, *.gemspec, *.csproj
 
 
 def _norm(name: str) -> str:
@@ -699,6 +708,34 @@ def _parse_gemspec(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _parse_csproj(text: str, rel: str) -> list[dict]:
+    """NuGet *.csproj: <PackageReference Include="..."/> (and Update=,
+    which re-pins a centrally declared package) labeled direct.
+    XML comments are stripped first, so a commented-out reference
+    never flags; the project's own <AssemblyName>/<PackageId>,
+    <ProjectReference> paths, plain assembly <Reference> items and
+    <PackageReference Remove="..."/> (explicitly removed) never
+    self-flag. Attribute order and single/double quotes vary;
+    a child <Version> element form still carries Include=.
+    PrivateAssets="all" still installs the package, so it stays
+    direct. Central versions in Directory.Packages.props
+    (<PackageVersion>) are not parsed here."""
+    # Blank comments but keep their newlines so line numbers stay true.
+    text = re.sub(r"<!--.*?-->",
+                  lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    out, seen = [], set()
+    for m in re.finditer(r"<PackageReference\b([^>]*)>", text):
+        inc = re.search(r"""\b(?:Include|Update)\s*=\s*(['"])([^'"]+)\1""",
+                        m.group(1))
+        if not inc or _norm(inc.group(2)) in seen:
+            continue
+        seen.add(_norm(inc.group(2)))
+        f = _finding(inc.group(2), rel, text.count("\n", 0, m.start()) + 1)
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -735,6 +772,8 @@ def scan_manifests(root: str | Path) -> list[dict]:
             parser = _parse_version_catalog
         if parser is None and path.name.lower().endswith(".gemspec"):
             parser = _parse_gemspec
+        if parser is None and path.name.lower().endswith(".csproj"):
+            parser = _parse_csproj
         if not parser or not path.is_file():
             continue
         try:
