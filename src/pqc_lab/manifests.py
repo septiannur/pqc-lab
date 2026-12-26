@@ -3,7 +3,8 @@
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
-(*.versions.toml), and lockfiles (Pipfile.lock, package-lock.json,
+(*.versions.toml), composer.json, Gemfile, and lockfiles
+(Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock) to the
 quantum-vulnerable (or post-quantum)
@@ -74,7 +75,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock"}  # plus *.versions.toml
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml
 
 
 def _norm(name: str) -> str:
@@ -620,6 +621,45 @@ def _parse_gemfile_lock(text: str, rel: str) -> list[dict]:
     return _emit(pairs, text, rel)
 
 
+def _parse_composer_json(text: str, rel: str) -> list[dict]:
+    """composer.json: `require`/`require-dev` keys only, labeled
+    direct. The project's own `name`, and `suggest`/`conflict`/
+    `provide`/`replace` mentions (not installed dependencies), never
+    self-flag."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    names = []
+    for section in ("require", "require-dev"):
+        deps = data.get(section)
+        if isinstance(deps, dict):
+            names.extend(deps)
+    return _emit([(n, "direct") for n in names], text, rel)
+
+
+def _parse_gemfile(text: str, rel: str) -> list[dict]:
+    """Gemfile: `gem 'name'` declarations (incl. inside `group` blocks
+    and parenthesized form), labeled direct. Commented-out gems never
+    flag; a same-line `path:` option is a local/own gem and is
+    skipped (mirroring Gemfile.lock PATH handling), while `git:`/
+    `github:` gems are external and kept. The `gemspec` directive's
+    dependencies live in the .gemspec file and are not read here."""
+    out, seen = [], set()
+    for i, raw in enumerate(text.splitlines(), 1):
+        if raw.strip().startswith("#"):
+            continue
+        m = re.match(r"""\s*gem\s*\(?\s*['"]([A-Za-z0-9_.-]+)['"](.*)""", raw)
+        if not m or _norm(m.group(1)) in seen:
+            continue
+        if re.search(r"(?:\bpath\s*:|:path\s*=>)", m.group(2)):
+            continue
+        seen.add(_norm(m.group(1)))
+        f = _finding(m.group(1), rel, i)
+        if f:
+            out.append(f)
+    return out
+
 
 _PARSERS = {
     "requirements.txt": _parse_requirements,
@@ -640,6 +680,8 @@ _PARSERS = {
     "poetry.lock": _parse_poetry_lock,
     "composer.lock": _parse_composer_lock,
     "gemfile.lock": _parse_gemfile_lock,
+    "composer.json": _parse_composer_json,
+    "gemfile": _parse_gemfile,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
