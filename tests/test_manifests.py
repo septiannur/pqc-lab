@@ -994,3 +994,105 @@ class TestPubspec(unittest.TestCase):
                 '{"dependencies": {"encrypt": "^1.0.0", '
                 '"sodium": "^1.0.0"}}', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestSwiftPM(unittest.TestCase):
+    """Iteration 22: SwiftPM Package.swift + Package.resolved
+    (backlog #24)."""
+
+    def test_recall_swiftpm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Package.swift").write_text(
+                '// swift-tools-version:5.9\n'
+                'import PackageDescription\n'
+                'let package = Package(name: "MyApp", dependencies: [\n'
+                '  .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),\n'
+                '  .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", .upToNextMajor(from: "1.8.0")),\n'
+                '  .package(name: "swift-sodium", url: "git@github.com:jedisct1/swift-sodium.git", branch: "master"),\n'
+                '  .package(url: "https://github.com/21-DOT-DEV/swift-secp256k1", from: "0.20.0"),\n'
+                '  .package(url: "https://github.com/TakeScoop/SwiftyRSA.git", from: "1.7.0"),\n'
+                '  .package(id: "web3swift-team.web3swift", from: "3.0.0"),\n'
+                '])\n', encoding="utf-8")
+            Path(tmp, "Package.resolved").write_text(json.dumps({
+                "pins": [
+                    {"identity": "swift-crypto",
+                     "kind": "remoteSourceControl",
+                     "location": "https://github.com/apple/swift-crypto.git",
+                     "state": {"version": "3.0.0"}},
+                    {"identity": "cryptoswift",
+                     "kind": "remoteSourceControl",
+                     "location": "https://github.com/krzyzanowskim/CryptoSwift.git",
+                     "state": {"version": "1.8.0"}},
+                    {"identity": "swift-sodium",
+                     "kind": "remoteSourceControl",
+                     "location": "https://github.com/jedisct1/swift-sodium.git",
+                     "state": {"branch": "master"}},
+                    {"identity": "swift-secp256k1",
+                     "kind": "remoteSourceControl",
+                     "location": "https://github.com/21-DOT-DEV/swift-secp256k1",
+                     "state": {"version": "0.20.0"}},
+                ], "version": 2}), encoding="utf-8")
+            v1 = Path(tmp, "v1")
+            v1.mkdir()
+            (v1 / "Package.resolved").write_text(json.dumps({
+                "object": {"pins": [
+                    {"package": "CryptoSwift",
+                     "repositoryURL": "https://github.com/krzyzanowskim/CryptoSwift.git",
+                     "state": {"version": "1.8.0"}},
+                ]}, "version": 1}), encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 11, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            for name in ("swift-crypto", "CryptoSwift", "swift-sodium",
+                         "swift-secp256k1", "SwiftyRSA", "web3swift"):
+                self.assertEqual(kinds[("Package.swift", name)], "direct")
+            for name in ("swift-crypto", "cryptoswift", "swift-sodium",
+                         "swift-secp256k1"):
+                self.assertEqual(kinds[("Package.resolved", name)],
+                                 "lockfile-resolved")
+            self.assertEqual(kinds[("v1/Package.resolved", "CryptoSwift")],
+                             "lockfile-resolved")
+
+    def test_clean_swiftpm_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own package name, commented-out declarations (line and
+            # block), a local path package, a name: label whose URL
+            # points elsewhere, target/product names and a
+            # .package(...) inside a string literal never flag.
+            Path(tmp, "Package.swift").write_text(
+                '// swift-tools-version:5.9\n'
+                'import PackageDescription\n'
+                '// .package(url: "https://github.com/jedisct1/swift-sodium.git", from: "0.9.0")\n'
+                '/* .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", from: "1.8.0") */\n'
+                'let note = ".package(url: \\"https://github.com/apple/swift-crypto.git\\")"\n'
+                'let package = Package(name: "swift-crypto", dependencies: [\n'
+                '  .package(path: "../swift-secp256k1"),\n'
+                '  .package(name: "SwiftyRSA", url: "https://example.com/not-rsa.git", from: "1.0.0"),\n'
+                '  .package(url: "https://github.com/Alamofire/Alamofire.git", from: "5.0.0"),\n'
+                '], targets: [\n'
+                '  .target(name: "CryptoSwift", dependencies: [\n'
+                '    .product(name: "Crypto", package: "swift-crypto"),\n'
+                '  ]),\n'
+                '])\n', encoding="utf-8")
+            Path(tmp, "Package.resolved").write_text(json.dumps({
+                "pins": [
+                    {"identity": "swift-crypto",
+                     "kind": "localSourceControl",
+                     "location": "../swift-crypto",
+                     "state": {}},
+                    {"identity": "alamofire",
+                     "kind": "remoteSourceControl",
+                     "location": "https://github.com/Alamofire/Alamofire.git",
+                     "state": {"version": "5.0.0"}},
+                ], "version": 2}), encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
+
+    def test_swift_names_scoped_to_swiftpm(self):
+        # SwiftPM identities are repo names; they must not flag in
+        # other ecosystems' manifests.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "package.json").write_text(
+                '{"dependencies": {"swift-crypto": "^1.0.0", '
+                '"cryptoswift": "^1.0.0"}}', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
