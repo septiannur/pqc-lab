@@ -176,4 +176,17 @@ Every iteration records, before implementation:
 29. Manifest scanning for Haskell `stack.yaml` + `cabal.project`/
     `*.cabal` (`build-depends:`); metric: same labeled-fixture
     recall/FP discipline, comment/own-package traps, Haskell
-    crypto names scoped to those files.
+    crypto names scoped to those files. (Deprioritized 2026-12-26:
+    iterations 9-26 were all manifest formats; cap that family and
+    prefer real-asset/live checks until coverage there catches up.)
+30. ~~Public-key/certificate inventory: X.509 + SPKI PEM + OpenSSH
+    public keys classified by OID/key type (classical vs ML-KEM/
+    ML-DSA/SLH-DSA/XMSS), private keys counted, never parsed.~~
+    Done 2026-12-26 (iteration 27, `pqc_lab.key_inventory`;
+    validated 9/9 against real OpenSSL/ssh-keygen assets, PQC OIDs
+    via constructed DER; DER-binary files and CBOM certificate
+    assets remain).
+31. CBOM certificate assets: emit inventoried certificates/keys as
+    CycloneDX `certificate`/`related-crypto-material` components
+    alongside algorithm components; metric: official-schema
+    validation still passes, counts match the inventory.
