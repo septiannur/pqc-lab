@@ -58,6 +58,11 @@ deduction. Library presence does not prove which algorithm is used.
 of materials, ECMA-424): one `cryptographic-asset` component per distinct
 algorithm, every finding preserved as an `evidence.occurrences` file/line
 entry, Shor-vulnerable families marked `nistQuantumSecurityLevel: 0`.
+Certificates/public keys found in the same tree (section 6) are merged in
+as `certificate` / `related-crypto-material` components referencing the
+deduplicated algorithm components (exact PQC parameter sets carry their
+NIST category, e.g. ML-DSA-65 = 3; unknown OIDs carry no level claim);
+`key_inventory --cbom keys-cbom.json` exports the asset inventory alone.
 Legacy-hash and generic library/PQC labels get no level claim — the scanner
 does not know the parameter set actually used. Validate any exported CBOM
 against the official CycloneDX 1.6 JSON schema (fetched from the CycloneDX
