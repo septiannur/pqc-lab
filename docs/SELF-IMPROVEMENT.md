@@ -110,9 +110,18 @@ Every iteration records, before implementation:
     (iteration 16; fixture recall 0/5 → 5/5, clean fixture 0 FP
     incl. own-assembly/comment/ProjectReference/Remove traps;
     `Update=` kept direct, `PrivateAssets="all"` direct).
-19. Manifest scanning for .NET central package management
+19. ~~Manifest scanning for .NET central package management
     (`Directory.Packages.props` `<PackageVersion>`), legacy
-    `packages.config`, and `*.fsproj`/`*.vbproj`; metric: same
-    labeled-fixture recall/FP discipline, catalog-vs-applied
-    labeling stated (a declared central version is not proof a
-    project references it).
+    `packages.config`, and `*.fsproj`/`*.vbproj`.~~ Done
+    2026-12-26 (iteration 17; fixture recall 0/7 → 7/7, clean
+    fixtures 0 FP incl. comment/Remove/version-string traps;
+    `<PackageVersion>` labeled `catalog`, `<GlobalPackageReference>`
+    and project references `direct`, packages.config
+    `developmentDependency` labeled `development`).
+20. Manifest scanning for NuGet resolved lockfiles
+    (`packages.lock.json`, `project.assets.json`) and shared
+    `Directory.Build.props`/`Directory.Build.targets`
+    `<PackageReference>`; metric: same labeled-fixture recall/FP
+    discipline, direct/transitive labeling where the format
+    records it, shared-props references labeled as applied-to-all
+    only where MSBuild semantics say so.
