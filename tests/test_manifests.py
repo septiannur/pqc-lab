@@ -883,3 +883,114 @@ class TestPaketReferences(unittest.TestCase):
                 'file: Microsoft.IdentityModel.Tokens.fsx\n',
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestPubspec(unittest.TestCase):
+    """Iteration 21: Dart/Flutter pubspec.yaml + pubspec.lock
+    (backlog #23)."""
+
+    def test_recall_pubspec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "pubspec.yaml").write_text(
+                'name: myapp\n'
+                'dependencies:\n'
+                '  flutter:\n'
+                '    sdk: flutter\n'
+                '  pointycastle: ^3.9.1\n'
+                '  encrypt: ^5.0.3\n'
+                '  pinenacl:\n'
+                '    git:\n'
+                '      url: https://example.com/pinenacl.git\n'
+                'dev_dependencies:\n'
+                '  fast_rsa: ^3.8.0\n'
+                '  pointycastle: ^3.9.1\n'
+                'dependency_overrides:\n'
+                '  sodium: ^4.0.0\n', encoding="utf-8")
+            Path(tmp, "pubspec.lock").write_text(
+                'packages:\n'
+                '  basic_utils:\n'
+                '    dependency: "direct main"\n'
+                '    description:\n'
+                '      name: basic_utils\n'
+                '      url: "https://pub.dev"\n'
+                '    source: hosted\n'
+                '    version: "5.7.0"\n'
+                '  cryptography:\n'
+                '    dependency: transitive\n'
+                '    description:\n'
+                '      name: cryptography\n'
+                '      url: "https://pub.dev"\n'
+                '    source: hosted\n'
+                '    version: "2.7.0"\n'
+                '  pointycastle:\n'
+                '    dependency: "direct dev"\n'
+                '    description:\n'
+                '      name: pointycastle\n'
+                '      url: "https://pub.dev"\n'
+                '    source: hosted\n'
+                '    version: "3.9.1"\n'
+                'sdks:\n'
+                '  dart: ">=3.0.0 <4.0.0"\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 8, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            # pubspec.yaml: dependencies/overrides direct (direct wins
+            # over the dev duplicate), dev_dependencies development.
+            self.assertEqual(kinds[("pubspec.yaml", "pointycastle")],
+                             "direct")
+            self.assertEqual(kinds[("pubspec.yaml", "encrypt")], "direct")
+            self.assertEqual(kinds[("pubspec.yaml", "pinenacl")], "direct")
+            self.assertEqual(kinds[("pubspec.yaml", "fast_rsa")],
+                             "development")
+            self.assertEqual(kinds[("pubspec.yaml", "sodium")], "direct")
+            # pubspec.lock: dependency field decides the label.
+            self.assertEqual(kinds[("pubspec.lock", "basic_utils")],
+                             "direct")
+            self.assertEqual(kinds[("pubspec.lock", "cryptography")],
+                             "transitive")
+            self.assertEqual(kinds[("pubspec.lock", "pointycastle")],
+                             "development")
+
+    def test_clean_pubspec_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own package name/description, commented-out deps, nested
+            # source keys and paths, other sections, nested lockfile
+            # description names and the sdks section never flag.
+            Path(tmp, "pubspec.yaml").write_text(
+                'name: pointycastle\n'
+                'description: encrypt helpers with sodium\n'
+                'environment:\n'
+                '  sdk: ^3.0.0\n'
+                'dependencies:\n'
+                '  flutter:\n'
+                '    sdk: flutter\n'
+                '  http: ^1.2.0\n'
+                '  # pinenacl: ^0.6.0\n'
+                '  mylib:\n'
+                '    path: ../pointycastle\n'
+                'dev_dependencies:\n'
+                '  test: ^1.24.0\n'
+                'flutter:\n'
+                '  uses-material-design: true\n', encoding="utf-8")
+            Path(tmp, "pubspec.lock").write_text(
+                'packages:\n'
+                '  http:\n'
+                '    dependency: "direct main"\n'
+                '    description:\n'
+                '      name: pointycastle\n'
+                '      url: "https://pub.dev"\n'
+                '    source: hosted\n'
+                '    version: "1.2.0"\n'
+                'sdks:\n'
+                '  dart: ">=3.0.0 <4.0.0"\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
+
+    def test_dart_names_scoped_to_pubspec(self):
+        # Generic Dart names (encrypt, sodium) must not flag in other
+        # ecosystems' manifests.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "package.json").write_text(
+                '{"dependencies": {"encrypt": "^1.0.0", '
+                '"sodium": "^1.0.0"}}', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
