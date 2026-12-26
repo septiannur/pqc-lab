@@ -3,6 +3,41 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 23: CocoaPods Podfile + Podfile.lock (backlog #25)
+- Hypothesis: iOS/macOS projects whose crypto dependencies are
+  declared only in a CocoaPods `Podfile` / resolved in
+  `Podfile.lock` are invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (9 vulnerable/
+  medium deps across both formats, incl. a subspec declaration, a
+  `:git =>` pod and transitive-only lock entries), 0 false
+  positives on clean fixtures incl. a commented-out pod, an own
+  target named like a pod, local `:path =>`/`path:` pods (incl.
+  wrapped option), `pod` text inside a `puts` line, checksum-only
+  and nested-dependency-only lock mentions, a local-path
+  DEPENDENCIES entry and EXTERNAL SOURCES; pod names scoped so
+  they cannot false-positive in other ecosystems; full test suite
+  passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 63/63. `src/pqc_lab/manifests.py`: `Podfile` matched on
+  line-anchored `pod 'Name'` declarations labeled `direct`,
+  subspecs matched on the root pod, Ruby continuation lines joined
+  so a wrapped `path:` option still skips the local pod;
+  `Podfile.lock` matched on 2-space PODS entries, DEPENDENCIES
+  marking `direct` and other resolved pods `transitive`, nested
+  dependency lines and SPEC CHECKSUMS/EXTERNAL SOURCES never
+  self-flag, a local-path `(from \`../Name\`)` dependency excluded
+  entirely. Pod names (CryptoSwift, SwiftyRSA, OpenSSL-Universal,
+  Sodium, web3swift, web3.swift, secp256k1.swift, secp256k1_swift,
+  swift-secp256k1, JOSESwift — verified against official
+  repos/podspecs/CocoaPods pages 2026-12-26) live in a
+  CocoaPods-only table, since names like Sodium are generic
+  (tested: an npm `package.json` with those names stays clean).
+  Caveats unchanged: library presence != algorithm used; a name
+  built from a variable/interpolation is not read; a DEPENDENCIES
+  name absent from PODS (partial/hand-edited lock) is not
+  reported. `*.podspec` remains (backlog #26).
+
 ## 2026-12-26 — Iteration 22: SwiftPM Package.swift + Package.resolved (backlog #24)
 - Hypothesis: Swift projects whose crypto dependencies are
   declared only in SwiftPM `Package.swift` / resolved in
