@@ -126,8 +126,12 @@ Every iteration records, before implementation:
     dependency-map/project-type/inert-item traps; lockfiles
     direct/transitive, shared Include labeled `shared-direct`,
     Update/PackageVersion/GlobalPackageReference inert there).
-21. Manifest scanning for `*.nuspec` (`<dependency id=...>`,
+21. ~~Manifest scanning for `*.nuspec` (`<dependency id=...>`,
     incl. group-scoped) and Paket (`paket.dependencies` /
-    `paket.lock`); metric: same labeled-fixture recall/FP
-    discipline, direct/transitive labeling where the format
-    records it.
+    `paket.lock`).~~ Done 2026-12-26 (iteration 19; fixture
+    recall 0/9 → 9/9, clean fixtures 0 FP incl. own-id/comment/
+    file-dep/nested-mention traps; nuspec + paket.dependencies
+    `direct`, paket.lock `lockfile-resolved`).
+22. Manifest scanning for `paket.references` (per-project Paket
+    reference lists, incl. `group` blocks and `File:` entries);
+    metric: same labeled-fixture recall/FP discipline.
