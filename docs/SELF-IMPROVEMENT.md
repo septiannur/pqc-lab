@@ -118,10 +118,16 @@ Every iteration records, before implementation:
     `<PackageVersion>` labeled `catalog`, `<GlobalPackageReference>`
     and project references `direct`, packages.config
     `developmentDependency` labeled `development`).
-20. Manifest scanning for NuGet resolved lockfiles
+20. ~~Manifest scanning for NuGet resolved lockfiles
     (`packages.lock.json`, `project.assets.json`) and shared
     `Directory.Build.props`/`Directory.Build.targets`
-    `<PackageReference>`; metric: same labeled-fixture recall/FP
+    `<PackageReference>`.~~ Done 2026-12-26 (iteration 18;
+    fixture recall 0/9 → 9/9, clean fixtures 0 FP incl.
+    dependency-map/project-type/inert-item traps; lockfiles
+    direct/transitive, shared Include labeled `shared-direct`,
+    Update/PackageVersion/GlobalPackageReference inert there).
+21. Manifest scanning for `*.nuspec` (`<dependency id=...>`,
+    incl. group-scoped) and Paket (`paket.dependencies` /
+    `paket.lock`); metric: same labeled-fixture recall/FP
     discipline, direct/transitive labeling where the format
-    records it, shared-props references labeled as applied-to-all
-    only where MSBuild semantics say so.
+    records it.
