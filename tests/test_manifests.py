@@ -420,3 +420,50 @@ class TestComposerJsonGemfile(unittest.TestCase):
                 "# ed25519 mentioned in a comment\n",
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestGemspec(unittest.TestCase):
+    """Iteration 15: *.gemspec (pairing the Gemfile `gemspec` directive)."""
+
+    def test_recall_gemspec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "myapp.gemspec").write_text(
+                "Gem::Specification.new do |spec|\n"
+                '  spec.name = "myapp"\n'
+                '  spec.add_dependency "ed25519", "~> 1.3"\n'
+                '  spec.add_runtime_dependency("jwt", "~> 2.7")\n'
+                '  spec.add_development_dependency "rbsecp256k1"\n'
+                '  spec.add_dependency "rake"\n'
+                "end\n", encoding="utf-8")
+            Path(tmp, "other.gemspec").write_text(
+                "Gem::Specification.new do |s|\n"
+                "  s.name = 'other'\n"
+                "  s.add_dependency 'rbnacl'\n"
+                "  s.add_development_dependency :eth\n"
+                "  s.add_dependency 'eth'\n"  # also runtime: direct wins
+                "end\n", encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 5, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds[("myapp.gemspec", "ed25519")], "direct")
+            self.assertEqual(kinds[("myapp.gemspec", "jwt")], "direct")
+            self.assertEqual(kinds[("myapp.gemspec", "rbsecp256k1")],
+                             "development")
+            self.assertEqual(kinds[("other.gemspec", "rbnacl")], "direct")
+            self.assertEqual(kinds[("other.gemspec", "eth")], "direct")
+
+    def test_clean_gemspec_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own gem name, summary/description mentions and a
+            # commented-out declaration never flag.
+            Path(tmp, "ed25519.gemspec").write_text(
+                "Gem::Specification.new do |spec|\n"
+                '  spec.name = "ed25519"\n'
+                '  spec.summary = "jwt and rbnacl helpers"\n'
+                '  spec.description = "add_dependency eth example"\n'
+                '  # spec.add_dependency "rbsecp256k1"\n'
+                '  spec.add_dependency "rake", "~> 13.0"\n'
+                '  spec.add_development_dependency "rspec"\n'
+                "end\n", encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
