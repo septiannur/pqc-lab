@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 12: go.sum + yarn.lock + pnpm-lock.yaml (backlog #14)
+- Hypothesis: Go, Yarn and pnpm projects whose crypto dependencies
+  appear only in `go.sum`/`yarn.lock`/`pnpm-lock.yaml` are invisible
+  to manifest scanning, including transitive exposure those lockfiles
+  record.
+- Metric: labeled fixture recall before vs after (7 vulnerable/medium
+  + 2 PQC-info deps across the three formats), legacy yarn v1/pnpm v5
+  recall, 0 false positives on clean fixtures incl. a workspace
+  package named like a library and a Go module path merely ending in
+  a library name, direct/transitive labeling where the format
+  records it; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/9 findings on the fixture, after: 9/9,
+  suite 38/38. `src/pqc_lab/manifests.py`: `go.sum` matched on full
+  module path, `/go.mod` hash lines deduped, labeled
+  `lockfile-resolved` (direct/transitive not recorded); `yarn.lock`
+  column-0 entry headers only (v1 multi-descriptor and Berry
+  `npm:` descriptors, scoped names; workspace entries never
+  self-flag and their dependency list marks `direct`, other resolved
+  packages `transitive`, v1 without a root is `lockfile-resolved`);
+  `pnpm-lock.yaml` indentation-scoped without a YAML library
+  (v6–v9 `importers` direct deps, v5 top-level deps + `/name/version`
+  package keys, peer suffixes stripped, specifier values and
+  snapshot lists never self-flag). Caveats unchanged: library
+  presence ≠ algorithm used; `poetry.lock`/`composer.lock`/
+  `Gemfile.lock` remain (backlog #15).
+
 ## 2026-12-26 — Iteration 11: version catalogs + lockfiles (backlog #13)
 - Hypothesis: projects whose crypto dependencies appear only in a
   Gradle version catalog or a resolved lockfile (Pipfile.lock,
