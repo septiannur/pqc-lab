@@ -7,11 +7,11 @@ build.gradle/build.gradle.kts, Gradle version catalogs
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
 legacy packages.config, *.nuspec, Paket paket.dependencies/
 paket.references (incl. per-project *.paket.references),
-Dart/Flutter pubspec.yaml, and lockfiles
+Dart/Flutter pubspec.yaml, SwiftPM Package.swift, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
-paket.lock, pubspec.lock) to the
+paket.lock, pubspec.lock, Package.resolved) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -102,7 +102,21 @@ DART_KNOWN: dict[str, tuple[str, str, str]] = {
     "cryptography-max": ("RSA/ECDSA/Ed25519 (library)", "medium", "Audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+# SwiftPM package identities (repository basename, lowercased),
+# matched ONLY in Package.swift/Package.resolved: identities are
+# repo names, not globally unique package names.
+SWIFT_KNOWN: dict[str, tuple[str, str, str]] = {
+    "swift-crypto": ("ECDSA/Ed25519/X25519 (library)", "medium", "CryptoKit API (incl. RSA in CryptoExtras): audit which algorithms are used; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    "cryptoswift": ("RSA (library)", "medium", "Audit RSA use; replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "swift-sodium": ("Ed25519/X25519 (library)", "medium", "libsodium bindings: audit which primitives are used; plan ML-DSA + hybrid key exchange."),
+    "swift-secp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "secp256k1.swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "swiftyrsa": ("RSA", "high", "Replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "web3swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "web3.swift": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+}
+
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -310,7 +324,7 @@ def _parse_pipfile(text: str, rel: str) -> list[dict]:
     return out
 
 
-def _emit(names_kinds, text, rel):
+def _emit(names_kinds, text, rel, extra_known=None):
     """Dedupe (name, kind) pairs, preferring direct over transitive."""
     lines = text.splitlines()
     best: dict[str, str] = {}
@@ -324,7 +338,8 @@ def _emit(names_kinds, text, rel):
             best[key] = kind
     out = []
     for name in order:
-        f = _finding(name, rel, _line_of(lines, name), best[_norm(name)])
+        f = _finding(name, rel, _line_of(lines, name), best[_norm(name)],
+                     extra_known)
         if f:
             out.append(f)
     return out
@@ -1123,6 +1138,154 @@ def _parse_pubspec_lock(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _swift_identity(location: str) -> str:
+    """SwiftPM identity from a repository URL/path: last component,
+    `.git` suffix stripped (https and git@ forms alike)."""
+    loc = location.strip().rstrip("/")
+    if loc.lower().endswith(".git"):
+        loc = loc[:-4]
+    return re.split(r"[/:]", loc)[-1]
+
+
+def _blank_swift_comments(text: str) -> str:
+    """Blank // and /* */ comments (nested block comments included)
+    but keep newlines and string literals, so a commented-out
+    .package(...) never flags, `//` inside a URL survives, and line
+    numbers stay true."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith('"""', i):  # multiline string literal
+            end = text.find('"""', i + 3)
+            i = n if end < 0 else end + 3
+        elif text[i] == '"':
+            i += 1
+            while i < n and text[i] != "\n":
+                if text[i] == "\\":
+                    i += 1
+                elif text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+        elif text.startswith("/*", i):
+            depth = 0
+            while i < n:
+                if text.startswith("/*", i):
+                    depth += 1
+                    out[i] = out[i + 1] = " "
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    out[i] = out[i + 1] = " "
+                    i += 2
+                    if depth == 0:
+                        break
+                else:
+                    if text[i] != "\n":
+                        out[i] = " "
+                    i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _parse_package_swift(text: str, rel: str) -> list[dict]:
+    """SwiftPM Package.swift: `.package(url: ...)` declarations,
+    labeled direct, matched on the identity SwiftPM derives from
+    the URL (repository basename) — a `name:` label naming a
+    library while the URL points elsewhere never flags, and
+    neither do the package's own `Package(name:)`, target/product
+    names, or commented-out declarations. `.package(path:)` is a
+    local package (its own Package.swift is scanned separately if
+    in the tree) and is skipped; registry `.package(id:
+    "scope.name")` matches on the name part. A URL built from a
+    variable/interpolation is not read."""
+    text = _blank_swift_comments(text)
+    # String-literal spans: a ".package(...)" inside a string is
+    # text, not a declaration.
+    spans = [(m.start(), m.end()) for m in
+             re.finditer(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\\n])*"', text)]
+    out, seen = [], set()
+    for m in re.finditer(r"\.package\s*\(", text):
+        if any(start <= m.start() < end for start, end in spans):
+            continue
+        # Balanced-paren argument list, string-aware.
+        depth, i, in_str = 0, m.end() - 1, False
+        while i < len(text):
+            ch = text[i]
+            if in_str:
+                if ch == "\\":
+                    i += 1
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        args = text[m.end():i]
+        if re.search(r"\bpath\s*:", args):
+            continue
+        identity = None
+        url = re.search(r'\burl\s*:\s*"([^"]+)"', args)
+        if url and "\\(" not in url.group(1):
+            identity = _swift_identity(url.group(1))
+        else:
+            reg = re.search(r'\bid\s*:\s*"([^"]+)"', args)
+            if reg:
+                identity = reg.group(1).rsplit(".", 1)[-1]
+        if not identity or _norm(identity) in seen:
+            continue
+        seen.add(_norm(identity))
+        f = _finding(identity, rel, text.count("\n", 0, m.start()) + 1,
+                     "direct", SWIFT_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_package_resolved(text: str, rel: str) -> list[dict]:
+    """SwiftPM Package.resolved (v1 `object.pins`, v2/v3 `pins`):
+    resolved pins matched on identity (falling back to the
+    location/repositoryURL basename). Direct vs transitive is not
+    recorded, so findings are labeled lockfile-resolved.
+    `localSourceControl` pins are local path packages and are
+    skipped; the root package is not pinned in its own lockfile."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    pins = data.get("pins")
+    if not isinstance(pins, list):
+        pins = (data.get("object") or {}).get("pins")
+    if not isinstance(pins, list):
+        return []
+    names = []
+    for pin in pins:
+        if not isinstance(pin, dict):
+            continue
+        if str(pin.get("kind", "")).lower() == "localsourcecontrol":
+            continue
+        identity = pin.get("identity") or pin.get("package")
+        if not identity:
+            location = pin.get("location") or pin.get("repositoryURL")
+            identity = _swift_identity(str(location)) if location else None
+        if identity:
+            names.append(str(identity))
+    return _emit([(n, "lockfile-resolved") for n in names], text, rel,
+                 SWIFT_KNOWN)
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -1155,6 +1318,8 @@ _PARSERS = {
     "paket.references": _parse_paket_references,
     "pubspec.yaml": _parse_pubspec_yaml,
     "pubspec.lock": _parse_pubspec_lock,
+    "package.swift": _parse_package_swift,
+    "package.resolved": _parse_package_resolved,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
