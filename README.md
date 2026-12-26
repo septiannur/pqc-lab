@@ -38,12 +38,14 @@ It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfi
 `build.gradle`/`build.gradle.kts`, Gradle version catalogs
 `*.versions.toml`, `composer.json`, `Gemfile`, `*.gemspec`, NuGet
 `*.csproj`/`*.fsproj`/`*.vbproj`,
-`Directory.Packages.props`, legacy `packages.config`, and lockfiles
+`Directory.Packages.props`, `Directory.Build.props`/`Directory.Build.targets`,
+legacy `packages.config`, and lockfiles
 `Pipfile.lock`/`package-lock.json`/
 `Cargo.lock`/`go.sum`/`yarn.lock`/`pnpm-lock.yaml`/`poetry.lock`/
-`composer.lock`/`Gemfile.lock` — lockfile findings
-carry a `dependency_kind` of
-direct/transitive/lockfile-resolved) and maps known crypto libraries (e.g. `rsa`,
+`composer.lock`/`Gemfile.lock`/`packages.lock.json`/`project.assets.json` —
+findings carry a `dependency_kind` of
+direct/transitive/lockfile-resolved/catalog/development/shared-direct)
+and maps known crypto libraries (e.g. `rsa`,
 `elliptic`, `ed25519-dalek`, `go-ethereum`) to the algorithms they
 typically provide; known PQC libraries (`liboqs-python`, `pqcrypto`,
 `@noble/post-quantum`) are reported as `info` findings with no score
