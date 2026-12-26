@@ -68,3 +68,84 @@ class TestCbom(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+INVENTORY = {
+    "target": "tree",
+    "assets": [
+        {"kind": "certificate", "algorithm": "RSA", "oid": "1.2.840.113549.1.1.1",
+         "quantum_vulnerable": True, "key_bits": 2048, "public_key_bytes": 270,
+         "signature_algorithm": "sha256WithRSAEncryption",
+         "signature_oid": "1.2.840.113549.1.1.11", "file": "rsa-cert.pem"},
+        {"kind": "public-key", "algorithm": "ML-DSA-65",
+         "oid": "2.16.840.1.101.3.4.3.18", "quantum_vulnerable": False,
+         "public_key_bytes": 1952, "file": "mldsa-pub.pem"},
+        {"kind": "ssh-public-key", "algorithm": "Ed25519",
+         "ssh_type": "ssh-ed25519", "quantum_vulnerable": True,
+         "file": "authorized_keys"},
+        {"kind": "public-key", "algorithm": "unknown (1.2.3.4)",
+         "oid": "1.2.3.4", "quantum_vulnerable": None, "file": "odd.pem"},
+    ],
+    "summary": {"total": 4, "quantum_vulnerable": 2, "post_quantum": 1,
+                "unknown": 1, "private_key_blocks_skipped": 1},
+    "caveat": "inventory caveat",
+}
+
+
+class TestCbomAssets(unittest.TestCase):
+    def test_inventory_components_counts_refs_and_levels(self):
+        from pqc_lab.cbom import inventory_to_cbom
+
+        cbom = inventory_to_cbom(INVENTORY, timestamp="2026-12-27T00:00:00Z")
+        comps = cbom["components"]
+        by_type = {}
+        for c in comps:
+            by_type.setdefault(c["cryptoProperties"]["assetType"], []).append(c)
+        # 1 certificate + its subject key + 3 standalone keys; counts
+        # match the inventory (4 assets, 1 of them a certificate).
+        self.assertEqual(len(by_type["certificate"]), 1)
+        self.assertEqual(len(by_type["related-crypto-material"]), 4)
+        # Algorithms: RSA, sha256WithRSAEncryption, ML-DSA-65, Ed25519,
+        # unknown -- deduplicated, none invented.
+        self.assertEqual({c["name"] for c in by_type["algorithm"]},
+                         {"RSA", "sha256WithRSAEncryption", "ML-DSA-65",
+                          "Ed25519", "unknown (1.2.3.4)"})
+        refs = {c["bom-ref"] for c in comps}
+        self.assertEqual(len(refs), len(comps))
+        self.assertEqual(set(cbom["dependencies"][0]["dependsOn"]), refs)
+        # Every cross-reference resolves to an emitted component.
+        for c in comps:
+            cp = c["cryptoProperties"]
+            for key in ("certificateProperties",
+                        "relatedCryptoMaterialProperties"):
+                for field in ("signatureAlgorithmRef", "subjectPublicKeyRef",
+                              "algorithmRef"):
+                    if field in cp.get(key, {}):
+                        self.assertIn(cp[key][field], refs)
+        cert = by_type["certificate"][0]
+        self.assertEqual(
+            cert["cryptoProperties"]["certificateProperties"]
+                ["certificateFormat"], "X.509")
+        self.assertEqual(
+            cert["cryptoProperties"]["certificateProperties"]
+                ["certificateExtension"], "pem")
+        levels = {c["name"]: c["cryptoProperties"]["algorithmProperties"]
+                  .get("nistQuantumSecurityLevel")
+                  for c in by_type["algorithm"]}
+        self.assertEqual(levels["RSA"], 0)
+        self.assertEqual(levels["ML-DSA-65"], 3)  # FIPS 204 category 3
+        self.assertIsNone(levels["unknown (1.2.3.4)"])  # never guessed
+        prims = {c["name"]: c["cryptoProperties"]["algorithmProperties"]
+                 ["primitive"] for c in by_type["algorithm"]}
+        self.assertEqual(prims["sha256WithRSAEncryption"], "signature")
+        self.assertEqual(prims["ML-DSA-65"], "signature")
+
+    def test_merge_with_scan_dedupes_algorithm_components(self):
+        report = {"target": "tree", "readiness_score": 90, "caveat": "c",
+                  "findings": [{"algorithm": "RSA", "severity": "high",
+                                "file": "app.py", "line": 1,
+                                "recommendation": "migrate"}]}
+        cbom = to_cbom(report, inventory=INVENTORY)
+        rsa = [c for c in cbom["components"] if c["name"] == "RSA"]
+        self.assertEqual(len(rsa), 1)  # scanner + inventory share one
+        self.assertEqual(len(rsa[0]["evidence"]["occurrences"]), 1)
