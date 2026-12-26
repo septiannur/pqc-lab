@@ -144,7 +144,13 @@ Every iteration records, before implementation:
     nested-source/description traps, Dart names pubspec-scoped;
     dependencies/overrides `direct`, dev `development`, lockfile
     direct/development/transitive from the `dependency:` field).
-24. Manifest scanning for SwiftPM `Package.swift` +
-    `Package.resolved`; metric: same labeled-fixture recall/FP
-    discipline, known-library additions verified against their
-    official repos.
+24. ~~Manifest scanning for SwiftPM `Package.swift` +
+    `Package.resolved`.~~ Done 2026-12-26 (iteration 22; fixture
+    recall 0/9 → 11/11 incl. registry-id and v1 resolved forms,
+    clean fixtures 0 FP incl. own-name/comment/path/name-label/
+    string-literal/local-pin traps, Swift identities
+    SwiftPM-scoped; CocoaPods remains).
+25. Manifest scanning for CocoaPods `Podfile` + `Podfile.lock`;
+    metric: same labeled-fixture recall/FP discipline,
+    known-library additions verified against their official
+    repos/podspecs.
