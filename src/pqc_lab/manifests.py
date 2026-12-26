@@ -3,7 +3,7 @@
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
-(*.versions.toml), composer.json, Gemfile, and lockfiles
+(*.versions.toml), composer.json, Gemfile, *.gemspec, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock) to the
@@ -75,7 +75,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml, *.gemspec
 
 
 def _norm(name: str) -> str:
@@ -644,7 +644,7 @@ def _parse_gemfile(text: str, rel: str) -> list[dict]:
     flag; a same-line `path:` option is a local/own gem and is
     skipped (mirroring Gemfile.lock PATH handling), while `git:`/
     `github:` gems are external and kept. The `gemspec` directive's
-    dependencies live in the .gemspec file and are not read here."""
+    dependencies live in the .gemspec file (parsed separately)."""
     out, seen = [], set()
     for i, raw in enumerate(text.splitlines(), 1):
         if raw.strip().startswith("#"):
@@ -656,6 +656,44 @@ def _parse_gemfile(text: str, rel: str) -> list[dict]:
             continue
         seen.add(_norm(m.group(1)))
         f = _finding(m.group(1), rel, i)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_gemspec(text: str, rel: str) -> list[dict]:
+    """*.gemspec: `spec.add_dependency` / `add_runtime_dependency`
+    declarations (any receiver name, parenthesized or not, quoted or
+    symbol name), labeled direct; `add_development_dependency` is
+    labeled development (installed exposure, not shipped runtime —
+    mirroring dev-dependency handling in other manifests, but kept
+    distinguishable). The gem's own `spec.name =`, summary/description
+    mentions and commented-out declarations never self-flag: only a
+    line-anchored dependency call matches. A name declared both ways
+    is reported once, as direct."""
+    best: dict[str, tuple[str, int, str]] = {}  # norm -> (name, line, kind)
+    order: list[str] = []
+    for i, raw in enumerate(text.splitlines(), 1):
+        if raw.strip().startswith("#"):
+            continue
+        m = re.match(
+            r"""\s*(?:[A-Za-z_]\w*\.)?add_(development_|runtime_)?dependency"""
+            r"""\s*\(?\s*(?:['"]([A-Za-z0-9_.-]+)['"]|:([A-Za-z0-9_.-]+))""",
+            raw)
+        if not m:
+            continue
+        name = m.group(2) or m.group(3)
+        kind = "development" if m.group(1) == "development_" else "direct"
+        key = _norm(name)
+        if key not in best:
+            best[key] = (name, i, kind)
+            order.append(key)
+        elif kind == "direct" and best[key][2] != "direct":
+            best[key] = (name, i, kind)
+    out = []
+    for key in order:
+        name, line, kind = best[key]
+        f = _finding(name, rel, line, kind)
         if f:
             out.append(f)
     return out
@@ -695,6 +733,8 @@ def scan_manifests(root: str | Path) -> list[dict]:
         parser = _PARSERS.get(path.name.lower())
         if parser is None and path.name.lower().endswith(".versions.toml"):
             parser = _parse_version_catalog
+        if parser is None and path.name.lower().endswith(".gemspec"):
+            parser = _parse_gemspec
         if not parser or not path.is_file():
             continue
         try:
