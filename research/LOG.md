@@ -3,6 +3,35 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-27 — Iteration 28: CBOM certificate/key assets (backlog #31)
+- Hypothesis: inventoried certificates/keys emitted as CycloneDX
+  `certificate`/`related-crypto-material` components (referencing
+  deduplicated `algorithm` components) make the CBOM a complete asset
+  bill, not only a code-pattern summary, without breaking official
+  schema conformance.
+- Metric: component counts match the inventory; every
+  signature/subject-key/algorithm ref resolves; official pinned
+  CycloneDX 1.6 schema validation 0 errors (and a corrupted copy is
+  rejected); full test suite passes.
+- Evaluation: 2026-12-27, same run.
+- Result: PASS — suite 78/78. `pqc_lab.cbom.to_cbom(report,
+  inventory=...)` / `inventory_to_cbom(...)`; scanner `--cbom` now
+  merges the same tree's key inventory, `key_inventory --cbom`
+  exports assets alone. Real-asset CBOM
+  (`research/2026-12-27-cbom-key-assets.json`, from iteration 27's
+  9-asset inventory): 18 components = 2 certificate + 9
+  related-crypto-material (7 standalone keys + 2 certificate subject
+  keys, so `subjectPublicKeyRef` points at key material) + 7
+  algorithm; merged example-scan+inventory CBOM 20 components; both
+  VALID against the pinned official schema, corrupted `assetType`
+  rejected. Exact PQC parameter sets carry their NIST category
+  (ML-KEM-512/768/1024 = 1/3/5, ML-DSA-44/65/87 = 2/3/5, SLH-DSA by
+  128/192/256 = 1/3/5); vulnerable = 0; unknown OID = no level.
+  Honest limits: certificate subject/issuer/validity are not yet
+  extracted, so those `certificateProperties` fields are absent, not
+  invented (backlog #32); EC keys get primitive `other` (ECDSA vs
+  ECDH use unrecorded).
+
 ## 2026-12-26 — Iteration 27: public-key/certificate inventory (backlog #30, pivot)
 - Hypothesis: pattern/manifest scanning inventories crypto mentions,
   not crypto assets; a stdlib-only DER/SSH inventory of X.509

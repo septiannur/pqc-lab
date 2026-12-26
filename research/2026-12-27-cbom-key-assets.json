@@ -1,0 +1,748 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:d0e3d916-060c-4bfd-8edc-496505982e04",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-27T00:00:00Z",
+    "component": {
+      "type": "application",
+      "bom-ref": "pqc-lab/scan-target",
+      "name": "/tmp/pqc-keys/out"
+    },
+    "properties": [
+      {
+        "name": "pqc-lab:readiness-score",
+        "value": ""
+      },
+      {
+        "name": "pqc-lab:caveat",
+        "value": ""
+      },
+      {
+        "name": "pqc-lab:key-inventory-summary",
+        "value": "total=9, quantum_vulnerable=9, post_quantum=0, unknown=0, private_key_blocks_skipped=0"
+      },
+      {
+        "name": "pqc-lab:key-inventory-caveat",
+        "value": "Algorithm inventory only: no chain/expiry/revocation validation, and presence in a tree does not prove a key is in use. Private-key blocks are counted, never parsed."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ed25519",
+      "name": "Ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/0-ed25519",
+      "name": "Ed25519 public key (authorized_keys)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ed25519"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "authorized_keys"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "ssh-public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "Ed25519"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "authorized_keys"
+        },
+        {
+          "name": "pqc-lab:ssh-type",
+          "value": "ssh-ed25519"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsa",
+      "name": "RSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "pke",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/1-rsa",
+      "name": "RSA public key (authorized_keys)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/rsa"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "authorized_keys"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "ssh-public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "authorized_keys"
+        },
+        {
+          "name": "pqc-lab:ssh-type",
+          "value": "ssh-rsa"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "3072"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ec-p-384",
+      "name": "EC P-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "other",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/2-ec-p-384",
+      "name": "EC P-384 subject public key (ec-cert.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ec-p-384"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ec-cert.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ec-cert.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "ecdsa-with-SHA256"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.10045.4.3.2"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa-with-sha256",
+      "name": "ecdsa-with-SHA256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/2-ec-p-384",
+      "name": "EC P-384 certificate (ec-cert.pem)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/2-ec-p-384",
+          "certificateExtension": "pem",
+          "signatureAlgorithmRef": "crypto/algorithm/ecdsa-with-sha256"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ec-cert.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ec-cert.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "ecdsa-with-SHA256"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.10045.4.3.2"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/3-ed25519",
+      "name": "Ed25519 public key (ed-pub.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ed25519"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ed-pub.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "Ed25519"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ed-pub.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.3.101.112"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "32"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/4-rsa",
+      "name": "RSA subject public key (rsa-cert.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/rsa"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-cert.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "rsa-cert.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha256withrsaencryption",
+      "name": "sha256WithRSAEncryption",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/4-rsa",
+      "name": "RSA certificate (rsa-cert.pem)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/4-rsa",
+          "certificateExtension": "pem",
+          "signatureAlgorithmRef": "crypto/algorithm/sha256withrsaencryption"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "rsa-cert.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "rsa-cert.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa-p-521",
+      "name": "ECDSA P-521",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/5-ecdsa-p-521",
+      "name": "ECDSA P-521 public key (ssh-ec.pub)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ecdsa-p-521"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ssh-ec.pub"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "ssh-public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "ECDSA P-521"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ssh-ec.pub"
+        },
+        {
+          "name": "pqc-lab:ssh-type",
+          "value": "ecdsa-sha2-nistp521"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/6-ed25519",
+      "name": "Ed25519 public key (ssh-ed.pub)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ed25519"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ssh-ed.pub"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "ssh-public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "Ed25519"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ssh-ed.pub"
+        },
+        {
+          "name": "pqc-lab:ssh-type",
+          "value": "ssh-ed25519"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/7-rsa",
+      "name": "RSA public key (ssh-rsa.pub)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/rsa"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ssh-rsa.pub"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "ssh-public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ssh-rsa.pub"
+        },
+        {
+          "name": "pqc-lab:ssh-type",
+          "value": "ssh-rsa"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "3072"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/x25519",
+      "name": "X25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/8-x25519",
+      "name": "X25519 public key (x-pub.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/x25519"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "x-pub.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "X25519"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "x-pub.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.3.101.110"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "32"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pqc-lab/scan-target",
+      "dependsOn": [
+        "crypto/algorithm/ed25519",
+        "crypto/public-key/0-ed25519",
+        "crypto/algorithm/rsa",
+        "crypto/public-key/1-rsa",
+        "crypto/algorithm/ec-p-384",
+        "crypto/certificate-subject-key/2-ec-p-384",
+        "crypto/algorithm/ecdsa-with-sha256",
+        "crypto/certificate/2-ec-p-384",
+        "crypto/public-key/3-ed25519",
+        "crypto/certificate-subject-key/4-rsa",
+        "crypto/algorithm/sha256withrsaencryption",
+        "crypto/certificate/4-rsa",
+        "crypto/algorithm/ecdsa-p-521",
+        "crypto/public-key/5-ecdsa-p-521",
+        "crypto/public-key/6-ed25519",
+        "crypto/public-key/7-rsa",
+        "crypto/algorithm/x25519",
+        "crypto/public-key/8-x25519"
+      ]
+    }
+  ]
+}
