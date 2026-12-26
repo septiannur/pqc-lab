@@ -6,11 +6,12 @@ build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj/*.fsproj/*.vbproj,
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
 legacy packages.config, *.nuspec, Paket paket.dependencies/
-paket.references (incl. per-project *.paket.references), and lockfiles
+paket.references (incl. per-project *.paket.references),
+Dart/Flutter pubspec.yaml, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
-paket.lock) to the
+paket.lock, pubspec.lock) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -88,15 +89,30 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+# Dart/Flutter (pub.dev) package names, matched ONLY in pubspec
+# files: several names (encrypt, sodium, basic_utils) are generic
+# enough that matching them in other ecosystems would false-positive.
+DART_KNOWN: dict[str, tuple[str, str, str]] = {
+    "pointycastle": ("RSA/ECDSA (library)", "medium", "PointyCastle (Bouncy Castle port): audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "encrypt": ("RSA (library)", "medium", "Audit RSA use (encrypt also wraps AES/Salsa20); replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "pinenacl": ("Ed25519/X25519", "high", "Ed25519/X25519 fall to Shor; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    "fast-rsa": ("RSA", "high", "Replace RSA with ML-KEM (FIPS 203) / ML-DSA (FIPS 204)."),
+    "basic-utils": ("RSA/ECDSA (library)", "medium", "Audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "sodium": ("Ed25519/X25519 (library)", "medium", "libsodium bindings: audit which primitives are used; plan ML-DSA + hybrid key exchange."),
+    "cryptography-max": ("RSA/ECDSA/Ed25519 (library)", "medium", "Audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+}
+
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
     return name.strip().lower().replace("_", "-")
 
 
-def _finding(name: str, rel: str, line: int, kind: str = "direct") -> dict | None:
-    hit = KNOWN.get(_norm(name)) or KNOWN.get(name.strip().lower())
+def _finding(name: str, rel: str, line: int, kind: str = "direct",
+             extra_known: dict | None = None) -> dict | None:
+    hit = ((extra_known or {}).get(_norm(name))
+           or KNOWN.get(_norm(name)) or KNOWN.get(name.strip().lower()))
     if not hit:
         return None
     algo, sev, rec = hit
@@ -998,6 +1014,115 @@ def _parse_paket_references(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _parse_pubspec_yaml(text: str, rel: str) -> list[dict]:
+    """Dart/Flutter pubspec.yaml: keys directly under `dependencies:`
+    and `dependency_overrides:` are direct, under `dev_dependencies:`
+    development (direct wins on duplicates). Indentation-scoped, no
+    YAML library: nested source keys (`sdk:`/`path:`/`git:`/`hosted:`
+    under a dependency), the package's own `name:`/`description:`,
+    comments and other sections (`flutter:`, `environment:`) never
+    flag. A `path:` dependency is still a declared dependency (its
+    own pubspec is scanned separately if in the tree), so it counts."""
+    sections = {"dependencies": "direct",
+                "dependency_overrides": "direct",
+                "dev_dependencies": "development"}
+    best: dict[str, tuple[str, int, str]] = {}
+    order: list[str] = []
+    section = None
+    section_indent = 0
+    for i, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        stripped = raw.strip()
+        if section is not None and indent <= section_indent:
+            section = None
+        if indent == 0:
+            m = re.match(r"([A-Za-z_][\w-]*):", stripped)
+            if m and m.group(1) in sections:
+                section = sections[m.group(1)]
+                section_indent = indent
+            continue
+        if section is None or indent != section_indent + 2:
+            continue
+        m = re.match(r"['\"]?([A-Za-z_][\w-]*)['\"]?\s*:", stripped)
+        if not m:
+            continue
+        name, kind = m.group(1), section
+        key = _norm(name)
+        if key not in best:
+            best[key] = (name, i, kind)
+            order.append(key)
+        elif kind == "direct" and best[key][2] != "direct":
+            best[key] = (name, i, kind)
+    out = []
+    for key in order:
+        name, line, kind = best[key]
+        f = _finding(name, rel, line, kind, DART_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_pubspec_lock(text: str, rel: str) -> list[dict]:
+    """Dart/Flutter pubspec.lock: resolved packages are the 2-space
+    keys under `packages:`, each with a `dependency:` field —
+    "direct main" is direct, "direct dev" development, "transitive"
+    transitive (a direct label wins if a package somehow repeats).
+    Nested `description:` name/url mentions and the trailing `sdks:`
+    section never flag; the root package is not listed in its own
+    lockfile, so nothing self-flags."""
+    entries: list[tuple[str, int, str]] = []  # name, line, dependency value
+    in_packages = False
+    current: list | None = None
+    for i, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        stripped = raw.strip()
+        if indent == 0:
+            in_packages = stripped == "packages:"
+            current = None
+            continue
+        if not in_packages:
+            continue
+        if indent == 2:
+            m = re.match(r"['\"]?([A-Za-z_][\w-]*)['\"]?\s*:\s*$", stripped)
+            current = [m.group(1), i, ""] if m else None
+            if current:
+                entries.append(current)  # type: ignore[arg-type]
+        elif indent == 4 and current is not None:
+            m = re.match(r"dependency:\s*['\"]?([\w ]+?)['\"]?\s*$", stripped)
+            if m:
+                current[2] = m.group(1).strip().lower()
+    best: dict[str, tuple[str, int, str]] = {}
+    order: list[str] = []
+    rank = {"direct": 0, "development": 1, "transitive": 2,
+            "lockfile-resolved": 3}
+    for name, line, dep in entries:
+        if dep == "direct main" or dep.startswith("direct over"):
+            kind = "direct"
+        elif dep == "direct dev":
+            kind = "development"
+        elif dep == "transitive":
+            kind = "transitive"
+        else:
+            kind = "lockfile-resolved"
+        key = _norm(name)
+        if key not in best:
+            best[key] = (name, line, kind)
+            order.append(key)
+        elif rank[kind] < rank[best[key][2]]:
+            best[key] = (name, line, kind)
+    out = []
+    for key in order:
+        name, line, kind = best[key]
+        f = _finding(name, rel, line, kind, DART_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -1028,6 +1153,8 @@ _PARSERS = {
     "paket.dependencies": _parse_paket_dependencies,
     "paket.lock": _parse_paket_lock,
     "paket.references": _parse_paket_references,
+    "pubspec.yaml": _parse_pubspec_yaml,
+    "pubspec.lock": _parse_pubspec_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
