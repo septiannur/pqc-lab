@@ -1,8 +1,10 @@
 """Dependency-manifest scanning for known cryptography libraries.
 
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
-Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, and Gradle
-build.gradle/build.gradle.kts to the quantum-vulnerable (or post-quantum)
+Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
+build.gradle/build.gradle.kts, Gradle version catalogs
+(*.versions.toml), and lockfiles (Pipfile.lock, package-lock.json,
+Cargo.lock) to the quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
 does not prove post-quantum readiness (stdlib crypto is invisible here).
@@ -59,14 +61,14 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts"}
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock"}  # plus *.versions.toml
 
 
 def _norm(name: str) -> str:
     return name.strip().lower().replace("_", "-")
 
 
-def _finding(name: str, rel: str, line: int) -> dict | None:
+def _finding(name: str, rel: str, line: int, kind: str = "direct") -> dict | None:
     hit = KNOWN.get(_norm(name)) or KNOWN.get(name.strip().lower())
     if not hit:
         return None
@@ -76,7 +78,8 @@ def _finding(name: str, rel: str, line: int) -> dict | None:
         "severity": sev,
         "file": rel,
         "line": line,
-        "snippet": f"dependency: {name}",
+        "snippet": f"dependency: {name}" + ("" if kind == "direct" else f" ({kind})"),
+        "dependency_kind": kind,
         "recommendation": rec,
         "source": "manifest",
     }
@@ -264,6 +267,148 @@ def _parse_pipfile(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _emit(names_kinds, text, rel):
+    """Dedupe (name, kind) pairs, preferring direct over transitive."""
+    lines = text.splitlines()
+    best: dict[str, str] = {}
+    order: list[str] = []
+    for name, kind in names_kinds:
+        key = _norm(name)
+        if key not in best:
+            best[key] = kind
+            order.append(name)
+        elif kind == "direct":
+            best[key] = kind
+    out = []
+    for name in order:
+        f = _finding(name, rel, _line_of(lines, name), best[_norm(name)])
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_version_catalog(text: str, rel: str) -> list[dict]:
+    """Gradle version catalog: [libraries] only (versions/plugins/bundles
+    entries must not self-flag). Values: {group, name}, {module = "g:a"},
+    or a plain "g:a[:v]" coordinate string."""
+    artifacts: list[str] = []
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        for value in (data.get("libraries") or {}).values():
+            if isinstance(value, dict):
+                if value.get("name"):
+                    artifacts.append(str(value["name"]))
+                elif value.get("module"):
+                    artifacts.append(str(value["module"]).split(":")[-1])
+            elif isinstance(value, str) and ":" in value:
+                artifacts.append(value.split(":")[1])
+    else:  # malformed TOML fallback: [libraries] section only
+        section = None
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("["):
+                section = line.strip("[]").strip()
+            elif section == "libraries" and not line.startswith("#"):
+                artifacts += re.findall(r'\bname\s*=\s*"([\w.-]+)"', line)
+                artifacts += [m.split(":")[-1] for m in
+                              re.findall(r'\bmodule\s*=\s*"([\w.:-]+)"', line)]
+                m = re.match(r'[\w.-]+\s*=\s*"[\w.-]+:([\w.-]+)(?::[^"]*)?"', line)
+                if m:
+                    artifacts.append(m.group(1))
+    return _emit([(a, "catalog") for a in artifacts], text, rel)
+
+
+def _parse_pipfile_lock(text: str, rel: str) -> list[dict]:
+    """Pipfile.lock: resolved default/develop sets. Direct vs transitive
+    is not recorded, so findings are labeled lockfile-resolved."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    names = []
+    for section in ("default", "develop"):
+        deps = data.get(section)
+        if isinstance(deps, dict):
+            names.extend(deps)
+    return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+
+def _parse_package_lock(text: str, rel: str) -> list[dict]:
+    """package-lock.json (lockfileVersion 2/3 `packages`, v1 nested
+    `dependencies`). Names in the root package's dependency sections are
+    direct; every other resolved package is transitive."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    pairs: list[tuple[str, str]] = []
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        root = packages.get("") or {}
+        direct = set()
+        for section in ("dependencies", "devDependencies",
+                        "peerDependencies", "optionalDependencies"):
+            if isinstance(root.get(section), dict):
+                direct.update(root[section])
+        for path in packages:
+            if "node_modules/" not in path:
+                continue
+            tail = path.rsplit("node_modules/", 1)[1]
+            parts = tail.split("/")
+            name = "/".join(parts[:2]) if tail.startswith("@") else parts[0]
+            pairs.append((name, "direct" if name in direct else "transitive"))
+    else:  # lockfileVersion 1: nested dependencies tree
+        def walk(deps, kind):
+            if not isinstance(deps, dict):
+                return
+            for name, meta in deps.items():
+                pairs.append((name, kind))
+                if isinstance(meta, dict):
+                    walk(meta.get("dependencies"), "transitive")
+        walk(data.get("dependencies"), "direct")
+    return _emit(pairs, text, rel)
+
+
+def _parse_cargo_lock(text: str, rel: str) -> list[dict]:
+    """Cargo.lock: [[package]] entries. Packages without a `source` are
+    local workspace roots (skipped, never self-flag); their dependency
+    list marks direct deps, other resolved packages are transitive."""
+    packages = None
+    try:
+        import tomllib
+        packages = tomllib.loads(text).get("package")
+    except Exception:
+        packages = None
+    if not isinstance(packages, list):
+        packages = []
+        for block in re.split(r"\[\[package\]\]", text)[1:]:
+            name = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+            if name:
+                packages.append({"name": name.group(1),
+                                 "source": "registry" if re.search(
+                                     r"(?m)^source\s*=", block) else None,
+                                 "dependencies": re.findall(
+                                     r'"([A-Za-z0-9_-]+)(?: [^"]*)?"',
+                                     (re.search(r"(?ms)^dependencies\s*=\s*\[(.*?)\]",
+                                                block) or [None, ""])[1])})
+    direct = set()
+    for pkg in packages:
+        if not pkg.get("source"):
+            for dep in pkg.get("dependencies") or []:
+                direct.add(str(dep).split(" ")[0])
+    pairs = []
+    for pkg in packages:
+        if not pkg.get("source") or not pkg.get("name"):
+            continue
+        name = "secp256k1-rs" if pkg["name"] == "secp256k1" else pkg["name"]
+        pairs.append((name, "direct" if pkg["name"] in direct else "transitive"))
+    return _emit(pairs, text, rel)
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -274,6 +419,9 @@ _PARSERS = {
     "build.gradle": _parse_gradle,
     "build.gradle.kts": _parse_gradle,
     "pipfile": _parse_pipfile,
+    "pipfile.lock": _parse_pipfile_lock,
+    "package-lock.json": _parse_package_lock,
+    "cargo.lock": _parse_cargo_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
@@ -285,6 +433,8 @@ def scan_manifests(root: str | Path) -> list[dict]:
         if any(part in SKIP_DIRS for part in path.parts):
             continue
         parser = _PARSERS.get(path.name.lower())
+        if parser is None and path.name.lower().endswith(".versions.toml"):
+            parser = _parse_version_catalog
         if not parser or not path.is_file():
             continue
         try:
