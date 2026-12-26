@@ -186,7 +186,15 @@ Every iteration records, before implementation:
     validated 9/9 against real OpenSSL/ssh-keygen assets, PQC OIDs
     via constructed DER; DER-binary files and CBOM certificate
     assets remain).
-31. CBOM certificate assets: emit inventoried certificates/keys as
+31. ~~CBOM certificate assets: emit inventoried certificates/keys as
     CycloneDX `certificate`/`related-crypto-material` components
-    alongside algorithm components; metric: official-schema
-    validation still passes, counts match the inventory.
+    alongside algorithm components.~~ Done 2026-12-27 (iteration 28;
+    official pinned-schema validation 0 errors on the real 9-asset
+    inventory CBOM and a merged scan+inventory CBOM, counts match,
+    subject-key/signature refs resolve; subject/issuer/validity
+    fields remain unextracted).
+32. Certificate subject/issuer/validity extraction (fill
+    `certificateProperties.subjectName`/`issuerName`/
+    `notValidBefore`/`notValidAfter` from the DER already parsed);
+    metric: matches `openssl x509` ground truth on generated certs,
+    CBOM still validates. Also DER-binary key/cert files.
