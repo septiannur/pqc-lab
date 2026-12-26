@@ -1235,3 +1235,64 @@ class TestPodspec(unittest.TestCase):
                 '"subspecs": [{"name": "Core", "dependencies": '
                 '{"Kingfisher": []}}]}', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestCondaEnv(unittest.TestCase):
+    """Iteration 25: Conda environment.yml/.yaml (backlog #27)."""
+
+    def test_recall_conda_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "environment.yml").write_text(
+                "name: myenv\n"
+                "channels:\n"
+                "  - conda-forge\n"
+                "dependencies:\n"
+                "  - python=3.12\n"
+                "  - cryptography>=42\n"
+                "  - conda-forge::openssl=3.2.0=h123_0\n"
+                "  - pynacl\n"
+                "  - libsodium  # native\n"
+                "  - 'pyopenssl'\n"
+                "  - pip:\n"
+                "    - ecdsa==0.19.0\n"
+                "    - paramiko>=3.4\n",
+                encoding="utf-8")
+            Path(tmp, "sub").mkdir()
+            Path(tmp, "sub", "environment.yaml").write_text(
+                "name: other\n"
+                "dependencies: [python, botan, mbedtls>=3.6]\n",
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 9, findings)
+            self.assertTrue(all(f["dependency_kind"] == "direct"
+                                for f in findings))
+
+    def test_clean_conda_env_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own env name like a package, channel/variables/prefix
+            # mentions, commented-out dep and clean deps never flag.
+            Path(tmp, "environment.yml").write_text(
+                "name: cryptography\n"
+                "channels:\n"
+                "  - openssl\n"
+                "variables:\n"
+                "  CRYPTO_LIB: pynacl\n"
+                "dependencies:\n"
+                "  - python=3.12\n"
+                "  # - cryptography\n"
+                "  - numpy\n"
+                "  - pip:\n"
+                "    - requests\n"
+                "    - -r requirements.txt\n"
+                "prefix: /opt/conda/envs/openssl\n",
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
+
+    def test_conda_names_scoped_to_conda(self):
+        # Generic native names must not flag in other ecosystems.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "package.json").write_text(
+                '{"dependencies": {"openssl": "^1.0.0", '
+                '"libsodium": "^1.0.0", "botan": "^1.0.0"}}',
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
