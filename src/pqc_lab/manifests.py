@@ -11,7 +11,7 @@ Dart/Flutter pubspec.yaml, SwiftPM Package.swift, CocoaPods Podfile/
 *.podspec (+ *.podspec.json), Conda environment.yml/environment.yaml,
 and lockfiles
 (Pipfile.lock, package-lock.json,
-Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
+Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock,
 composer.lock, Gemfile.lock, packages.lock.json, project.assets.json,
 paket.lock, pubspec.lock, Package.resolved, Podfile.lock) to the
 quantum-vulnerable (or post-quantum)
@@ -151,7 +151,7 @@ CONDA_KNOWN: dict[str, tuple[str, str, str]] = {
 }
 
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock", "environment.yml", "environment.yaml"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock", "environment.yml", "environment.yaml", "uv.lock"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -648,6 +648,63 @@ def _parse_poetry_lock(text: str, rel: str) -> list[dict]:
             if m:
                 names.append(m.group(1))
     return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+
+def _parse_uv_lock(text: str, rel: str) -> list[dict]:
+    """uv.lock: [[package]] entries only (names inside nested
+    dependency lists, [package.metadata] requires-dist and the
+    [manifest] members list never self-flag). The root/workspace
+    packages themselves (source editable/virtual) are the project,
+    not dependencies, and are skipped; their dependencies,
+    optional-dependencies and dev-dependencies mark `direct`, other
+    resolved packages are `transitive`. With no root package in the
+    file, direct vs transitive is unrecorded, so findings are
+    labeled lockfile-resolved. Forked duplicate entries for one
+    package dedupe to a single finding."""
+    try:
+        import tomllib
+        packages = tomllib.loads(text).get("package")
+    except Exception:
+        packages = None
+    if not isinstance(packages, list):
+        # malformed TOML fallback: name = in each [[package]] block,
+        # root-ness unknowable, so lockfile-resolved like poetry.lock
+        names = []
+        for block in re.split(r"\[\[package\]\]", text)[1:]:
+            m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+            if m:
+                names.append(m.group(1))
+        return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+    def dep_names(entries) -> list[str]:
+        if not isinstance(entries, list):
+            return []
+        return [str(e["name"]) for e in entries
+                if isinstance(e, dict) and e.get("name")]
+
+    roots, resolved = [], []
+    for pkg in packages:
+        if not isinstance(pkg, dict) or not pkg.get("name"):
+            continue
+        source = pkg.get("source")
+        if isinstance(source, dict) and ("editable" in source
+                                         or "virtual" in source):
+            roots.append(pkg)
+        else:
+            resolved.append(str(pkg["name"]))
+    if not roots:
+        return _emit([(n, "lockfile-resolved") for n in resolved],
+                     text, rel)
+    direct: set[str] = set()
+    for root in roots:
+        direct.update(_norm(n) for n in dep_names(root.get("dependencies")))
+        for section in ("optional-dependencies", "dev-dependencies"):
+            groups = root.get(section)
+            if isinstance(groups, dict):
+                for entries in groups.values():
+                    direct.update(_norm(n) for n in dep_names(entries))
+    return _emit([(n, "direct" if _norm(n) in direct else "transitive")
+                  for n in resolved], text, rel)
 
 
 def _parse_composer_lock(text: str, rel: str) -> list[dict]:
@@ -1573,6 +1630,7 @@ _PARSERS = {
     "podfile.lock": _parse_podfile_lock,
     "environment.yml": _parse_conda_env,
     "environment.yaml": _parse_conda_env,
+    "uv.lock": _parse_uv_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
