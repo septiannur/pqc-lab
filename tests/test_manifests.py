@@ -1185,3 +1185,53 @@ class TestCocoaPods(unittest.TestCase):
                 '"cryptoswift": "^1.0.0", '
                 '"openssl-universal": "^1.0.0"}}', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestPodspec(unittest.TestCase):
+    """Iteration 24: CocoaPods *.podspec + *.podspec.json (#26)."""
+
+    def test_recall_podspec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "MyLib.podspec").write_text(
+                "Pod::Spec.new do |s|\n"
+                "  s.name = 'MyLib'\n"
+                "  s.dependency 'CryptoSwift', '~> 1.8'\n"
+                '  s.dependency "SwiftyRSA/Core"\n'
+                "  s.ios.dependency 'OpenSSL-Universal'\n"
+                "  s.subspec 'Core' do |ss|\n"
+                "    ss.dependency 'Sodium'\n"
+                "    ss.osx.dependency('JOSESwift')\n"
+                "  end\n"
+                "  spec.dependency 'web3swift'\n"
+                "end\n", encoding="utf-8")
+            Path(tmp, "Other.podspec.json").write_text(
+                '{"name": "Other", "dependencies": '
+                '{"secp256k1.swift": ["~> 0.1"]}, "subspecs": '
+                '[{"name": "Core", "dependencies": '
+                '{"web3.swift": []}}]}', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 8, findings)
+            self.assertTrue(all(f["dependency_kind"] == "direct"
+                                for f in findings))
+
+    def test_clean_podspec_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own name like a pod, summary/description mentions,
+            # commented-out dep, dependency text in a puts line,
+            # interpolated name and a clean dep never flag.
+            Path(tmp, "CryptoSwift.podspec").write_text(
+                "Pod::Spec.new do |s|\n"
+                "  s.name = 'CryptoSwift'\n"
+                "  s.summary = 'Wraps SwiftyRSA and Sodium'\n"
+                "  s.description = \"Uses JOSESwift internally\"\n"
+                "  # s.dependency 'SwiftyRSA'\n"
+                "  s.dependency 'Alamofire', '~> 5.0'\n"
+                "  s.dependency \"#{name}\"\n"
+                "  puts \"s.dependency 'JOSESwift'\"\n"
+                "end\n", encoding="utf-8")
+            Path(tmp, "Clean.podspec.json").write_text(
+                '{"name": "Sodium", "summary": "CryptoSwift inside", '
+                '"dependencies": {"Alamofire": ["~> 5.0"]}, '
+                '"subspecs": [{"name": "Core", "dependencies": '
+                '{"Kingfisher": []}}]}', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
