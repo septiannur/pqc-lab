@@ -35,7 +35,10 @@ human review; no findings does not prove readiness.
 
 It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfile`,
 `package.json`, `Cargo.toml`, `go.mod`, Maven `pom.xml`, Gradle
-`build.gradle`/`build.gradle.kts`) and maps known crypto libraries (e.g. `rsa`,
+`build.gradle`/`build.gradle.kts`, Gradle version catalogs
+`*.versions.toml`, and lockfiles `Pipfile.lock`/`package-lock.json`/
+`Cargo.lock` — lockfile findings carry a `dependency_kind` of
+direct/transitive/lockfile-resolved) and maps known crypto libraries (e.g. `rsa`,
 `elliptic`, `ed25519-dalek`, `go-ethereum`) to the algorithms they
 typically provide; known PQC libraries (`liboqs-python`, `pqcrypto`,
 `@noble/post-quantum`) are reported as `info` findings with no score
