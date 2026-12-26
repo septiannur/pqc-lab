@@ -1096,3 +1096,92 @@ class TestSwiftPM(unittest.TestCase):
                 '{"dependencies": {"swift-crypto": "^1.0.0", '
                 '"cryptoswift": "^1.0.0"}}', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestCocoaPods(unittest.TestCase):
+    """Iteration 23: CocoaPods Podfile + Podfile.lock (backlog #25)."""
+
+    def test_recall_cocoapods(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Podfile").write_text(
+                "platform :ios, '13.0'\n"
+                "target 'MyApp' do\n"
+                "  pod 'CryptoSwift', '~> 1.8'\n"
+                "  pod 'SwiftyRSA/ObjC'\n"
+                '  pod "OpenSSL-Universal"\n'
+                "  pod 'Sodium'\n"
+                "  pod 'web3swift', :git => "
+                "'https://github.com/web3swift-team/web3swift.git'\n"
+                "end\n", encoding="utf-8")
+            Path(tmp, "Podfile.lock").write_text(
+                "PODS:\n"
+                "  - CryptoSwift (1.8.1)\n"
+                "  - JOSESwift (3.0.0)\n"
+                "  - secp256k1.swift (0.1.3)\n"
+                "  - SwiftyRSA/Core (2.0.0)\n"
+                "  - SwiftyRSA/ObjC (2.0.0):\n"
+                "    - SwiftyRSA/Core (= 2.0.0)\n"
+                "DEPENDENCIES:\n"
+                "  - CryptoSwift (~> 1.8)\n"
+                "  - SwiftyRSA/ObjC\n"
+                "SPEC CHECKSUMS:\n"
+                "  CryptoSwift: abc123\n"
+                "COCOAPODS: 1.15.2\n", encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 9, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            for name in ("CryptoSwift", "SwiftyRSA", "OpenSSL-Universal",
+                         "Sodium", "web3swift"):
+                self.assertEqual(kinds[("Podfile", name)], "direct")
+            self.assertEqual(kinds[("Podfile.lock", "CryptoSwift")],
+                             "direct")
+            self.assertEqual(kinds[("Podfile.lock", "SwiftyRSA")], "direct")
+            self.assertEqual(kinds[("Podfile.lock", "JOSESwift")],
+                             "transitive")
+            self.assertEqual(kinds[("Podfile.lock", "secp256k1.swift")],
+                             "transitive")
+
+    def test_clean_cocoapods_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Commented-out pod, own target named like a pod, a local
+            # :path pod (incl. wrapped option), pod text inside a
+            # puts line, and a clean pod never flag.
+            Path(tmp, "Podfile").write_text(
+                "platform :ios, '13.0'\n"
+                "# pod 'CryptoSwift'\n"
+                "target 'CryptoSwift' do\n"
+                "  pod 'Alamofire', '~> 5.0'\n"
+                "  pod 'SwiftyRSA', :path => '../SwiftyRSA'\n"
+                "  pod 'Sodium',\n"
+                "      path: '../Sodium'\n"
+                "  puts \"pod 'JOSESwift'\"\n"
+                "end\n", encoding="utf-8")
+            # Checksum-only, nested-dependency-only, local-path
+            # DEPENDENCIES and EXTERNAL SOURCES mentions never flag.
+            Path(tmp, "Podfile.lock").write_text(
+                "PODS:\n"
+                "  - Alamofire (5.6.4)\n"
+                "  - LocalThing (1.0.0):\n"
+                "    - CryptoSwift (= 1.8.1)\n"
+                "  - SwiftyRSA (2.0.0)\n"
+                "DEPENDENCIES:\n"
+                "  - Alamofire (~> 5.0)\n"
+                "  - SwiftyRSA (from `../SwiftyRSA`)\n"
+                "EXTERNAL SOURCES:\n"
+                "  SwiftyRSA:\n"
+                "    :path: \"../SwiftyRSA\"\n"
+                "SPEC CHECKSUMS:\n"
+                "  JOSESwift: def456\n"
+                "COCOAPODS: 1.15.2\n", encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
+
+    def test_pod_names_scoped_to_cocoapods(self):
+        # Generic pod names (Sodium, CryptoSwift) must not flag in
+        # other ecosystems' manifests.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "package.json").write_text(
+                '{"dependencies": {"sodium": "^1.0.0", '
+                '"cryptoswift": "^1.0.0", '
+                '"openssl-universal": "^1.0.0"}}', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
