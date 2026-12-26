@@ -89,6 +89,10 @@ Every iteration records, before implementation:
     yarn v1/pnpm v5 recall, clean fixtures 0 FP incl. workspace-name and
     module-suffix traps; direct/transitive where the format records it,
     `lockfile-resolved` where it does not).
-15. Manifest scanning for `poetry.lock`, `composer.lock` and
-    `Gemfile.lock`; metric: same labeled-fixture recall/FP discipline,
-    transitive labeling where the format records it.
+15. ~~Manifest scanning for `poetry.lock`, `composer.lock` and
+    `Gemfile.lock`.~~ Done 2026-12-26 (iteration 13; fixture recall
+    0/9 → 9/9, clean fixtures 0 FP incl. mention/PATH-own-gem traps;
+    Gemfile.lock direct/transitive, poetry/composer lockfile-resolved).
+16. Manifest scanning for `composer.json` and `Gemfile` (direct PHP/
+    Ruby manifests pairing iteration 13's lockfiles); metric: same
+    labeled-fixture recall/FP discipline, comments/groups traps.
