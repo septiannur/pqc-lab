@@ -832,3 +832,54 @@ class TestNuspecPaket(unittest.TestCase):
                 '  remote: forki/FsUnit\n'
                 '    NSec.Cryptography (abc123)\n', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestPaketReferences(unittest.TestCase):
+    """Iteration 20: paket.references + *.paket.references
+    (backlog #22)."""
+
+    def test_recall_paket_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "paket.references").write_text(
+                'BouncyCastle.Cryptography\n'
+                'Newtonsoft.Json\n'
+                'NBitcoin copy_local: false\n'
+                'bouncycastle.cryptography\n'
+                'group Test\n'
+                '    Sodium.Core\n'
+                '    Microsoft.IdentityModel.Tokens aliases: tokens\n'
+                'File: Utils.fs\n', encoding="utf-8")
+            Path(tmp, "MyApp.paket.references").write_text(
+                'NSec.Cryptography\n'
+                'Portable.BouncyCastle framework: >= netstandard2.0\n',
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 6, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            for key in [("paket.references", "BouncyCastle.Cryptography"),
+                        ("paket.references", "NBitcoin"),
+                        ("paket.references", "Sodium.Core"),
+                        ("paket.references",
+                         "Microsoft.IdentityModel.Tokens"),
+                        ("MyApp.paket.references", "NSec.Cryptography"),
+                        ("MyApp.paket.references",
+                         "Portable.BouncyCastle")]:
+                self.assertEqual(kinds[key], "direct", key)
+
+    def test_clean_paket_references_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Group names, File: single-file references named like
+            # libraries, comments and modifier values never flag;
+            # only each line's first token is a package id.
+            Path(tmp, "paket.references").write_text(
+                '// NBitcoin\n'
+                '# Sodium.Core\n'
+                'Newtonsoft.Json aliases: NSec.Cryptography\n'
+                'FSharp.Core copy_local: false // not Nethereum.Signer\n'
+                'group BouncyCastle.Cryptography\n'
+                '    NUnit\n'
+                'File: Portable.BouncyCastle.fs\n'
+                'file: Microsoft.IdentityModel.Tokens.fsx\n',
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
