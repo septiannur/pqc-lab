@@ -604,3 +604,131 @@ class TestDotnetRemaining(unittest.TestCase):
                 '    <PackageReference Include="Newtonsoft.Json" />\n'
                 '  </ItemGroup>\n</Project>\n', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestDotnetLockAndShared(unittest.TestCase):
+    """Iteration 18: packages.lock.json, project.assets.json,
+    Directory.Build.props/targets (backlog #20)."""
+
+    def test_recall_dotnet_lock_and_shared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "packages.lock.json").write_text(json.dumps({
+                "version": 1, "dependencies": {
+                    "net8.0": {
+                        "BouncyCastle.Cryptography": {
+                            "type": "Direct", "resolved": "2.4.0"},
+                        "NBitcoin": {"type": "Transitive",
+                                     "resolved": "7.0.0"},
+                        "Sodium.Core": {"type": "Transitive",
+                                        "resolved": "1.3.0"},
+                        "Newtonsoft.Json": {"type": "Direct",
+                                            "resolved": "13.0.3"}},
+                    "netstandard2.0": {
+                        "Sodium.Core": {"type": "Direct",
+                                        "resolved": "1.3.0"}}}}),
+                encoding="utf-8")
+            Path(tmp, "project.assets.json").write_text(json.dumps({
+                "version": 3,
+                "targets": {"net8.0": {
+                    "Microsoft.IdentityModel.Tokens/8.0.0": {
+                        "type": "package"},
+                    "NSec.Cryptography/24.4.0": {"type": "package"}}},
+                "libraries": {
+                    "Microsoft.IdentityModel.Tokens/8.0.0": {
+                        "type": "package"},
+                    "Portable.BouncyCastle/1.9.0": {"type": "package"},
+                    "NSec.Cryptography/24.4.0": {"type": "package"}},
+                "project": {"frameworks": {"net8.0": {"dependencies": {
+                    "NSec.Cryptography": {
+                        "target": "Package",
+                        "version": "[24.4.0, )"}}}}}}),
+                encoding="utf-8")
+            Path(tmp, "Directory.Build.props").write_text(
+                '<Project>\n  <ItemGroup>\n'
+                '    <PackageReference Include="Nethereum.Signer" Version="4.0.0" />\n'
+                '    <PackageReference Include="Newtonsoft.Json;NBitcoin.Secp256k1" Version="1.0" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "Directory.Build.targets").write_text(
+                '<Project>\n  <ItemGroup>\n'
+                '    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" '
+                'Condition="\'$(TargetFramework)\'==\'net8.0\'" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 9, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds[("packages.lock.json",
+                                    "BouncyCastle.Cryptography")], "direct")
+            self.assertEqual(kinds[("packages.lock.json", "NBitcoin")],
+                             "transitive")
+            # Direct under any target framework wins over transitive.
+            self.assertEqual(kinds[("packages.lock.json", "Sodium.Core")],
+                             "direct")
+            self.assertEqual(kinds[("project.assets.json",
+                                    "NSec.Cryptography")], "direct")
+            self.assertEqual(kinds[("project.assets.json",
+                                    "Microsoft.IdentityModel.Tokens")],
+                             "transitive")
+            self.assertEqual(kinds[("project.assets.json",
+                                    "Portable.BouncyCastle")], "transitive")
+            # Auto-imported into every project below = shared-direct;
+            # semicolon item lists yield each id.
+            self.assertEqual(kinds[("Directory.Build.props",
+                                    "Nethereum.Signer")], "shared-direct")
+            self.assertEqual(kinds[("Directory.Build.props",
+                                    "NBitcoin.Secp256k1")], "shared-direct")
+            self.assertEqual(kinds[("Directory.Build.targets",
+                                    "BouncyCastle.Cryptography")],
+                             "shared-direct")
+
+    def test_clean_dotnet_lock_and_shared_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Mentions inside dependency maps / version strings, the
+            # project's own name, project-type entries, and inert
+            # MSBuild items (Update/PackageVersion/GlobalPackageReference
+            # outside Directory.Packages.props, property expressions,
+            # commented-out and Remove items) never flag.
+            Path(tmp, "packages.lock.json").write_text(json.dumps({
+                "version": 1, "dependencies": {"net8.0": {
+                    "Newtonsoft.Json": {
+                        "type": "Direct", "resolved": "NBitcoin",
+                        "dependencies": {"Sodium.Core": "1.3.0"}}}}}),
+                encoding="utf-8")
+            Path(tmp, "project.assets.json").write_text(json.dumps({
+                "version": 3,
+                "targets": {"net8.0": {
+                    "NBitcoin/1.0.0": {"type": "project"},
+                    "Newtonsoft.Json/13.0.3": {
+                        "type": "package",
+                        "dependencies": {"NSec.Cryptography": "24.4.0"}}}},
+                "libraries": {
+                    "NBitcoin/1.0.0": {"type": "project"},
+                    "Newtonsoft.Json/13.0.3": {"type": "package"}},
+                "project": {
+                    "restore": {"projectName": "BouncyCastle.Cryptography"},
+                    "frameworks": {"net8.0": {"dependencies": {
+                        "Sodium.Core": {"target": "Project",
+                                        "version": "[1.0.0, )"},
+                        "Newtonsoft.Json": {"target": "Package",
+                                            "version": "[13.0.3, )"}}}}}}),
+                encoding="utf-8")
+            Path(tmp, "Directory.Build.props").write_text(
+                '<Project>\n'
+                '  <PropertyGroup><Description>NBitcoin helpers'
+                '</Description></PropertyGroup>\n'
+                '  <!-- <PackageReference Include="Sodium.Core" /> -->\n'
+                '  <ItemGroup>\n'
+                '    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />\n'
+                '    <PackageReference Update="NBitcoin" Version="7.0.0" />\n'
+                '    <PackageReference Remove="NSec.Cryptography" />\n'
+                '    <PackageReference Include="$(CryptoPackage)" />\n'
+                '    <PackageVersion Include="Portable.BouncyCastle" Version="1.9.0" />\n'
+                '    <GlobalPackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.0.0" />\n'
+                '    <ProjectReference Include="../Nethereum.Signer/Nethereum.Signer.csproj" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            Path(tmp, "Directory.Build.targets").write_text(
+                '<Project>\n  <ItemGroup>\n'
+                '    <PackageReference Update="BouncyCastle.Cryptography" Version="2.4.0" />\n'
+                '    <PackageReference Remove="Sodium.Core" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
