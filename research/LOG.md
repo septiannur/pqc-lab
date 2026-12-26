@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 26: uv.lock (backlog #28)
+- Hypothesis: Python projects managed by uv whose crypto
+  dependencies are resolved only in `uv.lock` are invisible to
+  manifest scanning, even though `pyproject.toml` is covered.
+- Metric: labeled fixture recall before vs after (7 vulnerable/
+  info deps: direct, optional-dependencies and dev-dependencies
+  of the editable root, transitive-only entries, and a forked
+  duplicate entry that must dedupe), 0 false positives on a clean
+  fixture incl. an own virtual root named like a package,
+  `[manifest]` member mentions, `[package.metadata]`
+  requires-dist mentions and a nested dependency mention with no
+  resolved entry; a no-root fragment labeled lockfile-resolved;
+  full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/7 findings on the fixture, after: 7/7
+  (4 direct incl. liboqs-python info, 3 transitive), suite 71/71.
+  `src/pqc_lab/manifests.py`: `[[package]]` entries only; root/
+  workspace packages (source `editable`/`virtual`) skipped as the
+  project itself, their dependencies + optional-dependencies +
+  dev-dependencies mark `direct`, other resolved packages
+  `transitive`; no root in file → `lockfile-resolved` (malformed
+  TOML falls back to per-block name scan, same label). Caveats
+  unchanged: library presence != algorithm used; a dependency
+  that uv resolved only for another platform still flags, since
+  the lockfile records it as part of the resolution. Haskell
+  `stack.yaml`/`*.cabal` remains (backlog #29).
+
 ## 2026-12-26 — Iteration 25: Conda environment.yml/.yaml (backlog #27)
 - Hypothesis: Python/native projects whose crypto dependencies are
   declared only in a Conda `environment.yml`/`environment.yaml`
