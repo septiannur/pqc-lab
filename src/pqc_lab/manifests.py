@@ -7,7 +7,8 @@ build.gradle/build.gradle.kts, Gradle version catalogs
 Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
 legacy packages.config, *.nuspec, Paket paket.dependencies/
 paket.references (incl. per-project *.paket.references),
-Dart/Flutter pubspec.yaml, SwiftPM Package.swift, CocoaPods Podfile,
+Dart/Flutter pubspec.yaml, SwiftPM Package.swift, CocoaPods Podfile/
+*.podspec (+ *.podspec.json),
 and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
@@ -118,7 +119,7 @@ SWIFT_KNOWN: dict[str, tuple[str, str, str]] = {
 }
 
 # CocoaPods pod names (lowercased; subspecs match on the root pod),
-# matched ONLY in Podfile/Podfile.lock: names like Sodium are generic
+# matched ONLY in Podfile/Podfile.lock/*.podspec: names like Sodium are generic
 # and pod names are not globally unique package names. Verified
 # against official repos/podspecs/CocoaPods pages 2026-12-26.
 POD_KNOWN: dict[str, tuple[str, str, str]] = {
@@ -134,7 +135,7 @@ POD_KNOWN: dict[str, tuple[str, str, str]] = {
     "joseswift": ("RSA/ECDSA (library)", "medium", "Audit JOSE/JWS signing algorithms; plan ML-DSA migration for asymmetric tokens."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -1388,6 +1389,71 @@ def _parse_podfile_lock(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _parse_podspec(text: str, rel: str) -> list[dict]:
+    """CocoaPods *.podspec: line-anchored `<receiver>.dependency
+    'Name'` declarations (root spec, platform-scoped
+    `s.ios.dependency`, and subspec receivers `ss.dependency`),
+    labeled direct, matched on the root pod (subspecs `Name/Sub`
+    count as Name). The pod's own `s.name =`, summary/description
+    mentions, commented-out declarations and `dependency` text
+    inside other lines never flag: only a line-anchored dependency
+    call matches. A name built from interpolation is not read."""
+    out, seen = [], set()
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if raw.strip().startswith("#"):
+            continue
+        m = re.match(
+            r"""\s*[A-Za-z_]\w*(?:\.(?:ios|osx|macos|tvos|watchos|visionos))?"""
+            r"""\.dependency\s*\(?\s*(['"])([^'"]+)\1""", raw)
+        if not m or "#{" in m.group(2):
+            continue
+        root = m.group(2).split("/")[0].strip()
+        if not root or _norm(root) in seen:
+            continue
+        seen.add(_norm(root))
+        f = _finding(root, rel, lineno, "direct", POD_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_podspec_json(text: str, rel: str) -> list[dict]:
+    """CocoaPods *.podspec.json (trunk form): keys of the top-level
+    and subspec `dependencies` objects, labeled direct, matched on
+    the root pod. The pod's own `name`, summary/description
+    mentions and non-dependency objects never flag."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    names: list[str] = []
+
+    def collect(node):
+        if not isinstance(node, dict):
+            return
+        deps = node.get("dependencies")
+        if isinstance(deps, dict):
+            names.extend(str(k) for k in deps)
+        subs = node.get("subspecs")
+        if isinstance(subs, list):
+            for sub in subs:
+                collect(sub)
+
+    collect(data)
+    out, seen = [], set()
+    for name in names:
+        root = name.split("/")[0].strip()
+        if not root or _norm(root) in seen:
+            continue
+        seen.add(_norm(root))
+        f = _finding(root, rel, 1, "direct", POD_KNOWN)
+        if f:
+            out.append(f)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -1447,6 +1513,11 @@ def scan_manifests(root: str | Path) -> list[dict]:
         if parser is None and path.name.lower().endswith(
                 ".paket.references"):
             parser = _parse_paket_references
+        if parser is None and path.name.lower().endswith(
+                ".podspec.json"):
+            parser = _parse_podspec_json
+        if parser is None and path.name.lower().endswith(".podspec"):
+            parser = _parse_podspec
         if not parser or not path.is_file():
             continue
         try:
