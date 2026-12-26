@@ -132,3 +132,75 @@ class TestGradleAndPipfile(unittest.TestCase):
             Path(tmp, "Pipfile").write_text(
                 '[packages]\nrequests = "*"\nflask = "*"\n', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestCatalogAndLockfiles(unittest.TestCase):
+    """Iteration 11: Gradle version catalogs + Pipfile/package/Cargo lockfiles."""
+
+    def test_recall_catalog_and_lockfiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gradle = Path(tmp, "gradle")
+            gradle.mkdir()
+            Path(gradle, "libs.versions.toml").write_text(
+                '[versions]\nbc = "1.78"\n[libraries]\n'
+                'bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bc" }\n'
+                'bitcoinj = { module = "org.bitcoinj:bitcoinj-core", version = "0.16" }\n'
+                'guava = "com.google.guava:guava:32.0"\n'
+                '[plugins]\nbitcoinj-core = { id = "org.bitcoinj", version = "1" }\n'
+                '[bundles]\ncrypto = ["bcprov"]\n', encoding="utf-8")
+            Path(tmp, "Pipfile.lock").write_text(json.dumps({
+                "default": {"requests": {}, "cryptography": {}, "pynacl": {}},
+                "develop": {"liboqs-python": {}}}), encoding="utf-8")
+            Path(tmp, "package-lock.json").write_text(json.dumps({
+                "lockfileVersion": 3, "packages": {
+                    "": {"name": "x", "dependencies": {"express": "^4"}},
+                    "node_modules/express": {"version": "4.0.0"},
+                    "node_modules/elliptic": {"version": "6.5.0"},
+                    "node_modules/express/node_modules/tweetnacl": {"version": "1.0.3"},
+                    "node_modules/@noble/post-quantum": {"version": "0.2.0"}}}),
+                encoding="utf-8")
+            Path(tmp, "Cargo.lock").write_text(
+                'version = 3\n[[package]]\nname = "my-app"\nversion = "0.1.0"\n'
+                'dependencies = ["ed25519-dalek", "serde"]\n'
+                '[[package]]\nname = "ed25519-dalek"\nversion = "2.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                '[[package]]\nname = "k256"\nversion = "0.13.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 8, findings)
+            self.assertEqual(len(info), 2, findings)  # liboqs-python, @noble/post-quantum
+            kinds = {f["snippet"].split(": ")[1].split(" ")[0]: f["dependency_kind"]
+                     for f in findings}
+            self.assertEqual(kinds["ed25519-dalek"], "direct")
+            self.assertEqual(kinds["k256"], "transitive")
+            self.assertEqual(kinds["elliptic"], "transitive")
+            self.assertEqual(kinds["cryptography"], "lockfile-resolved")
+            self.assertEqual(kinds["bcprov-jdk18on"], "catalog")
+
+    def test_clean_catalog_and_lockfiles_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Plugin/bundle aliases named like libraries; workspace root
+            # crate named like a library; clean resolved deps.
+            Path(tmp, "libs.versions.toml").write_text(
+                '[libraries]\nguava = "com.google.guava:guava:32.0"\n'
+                '[plugins]\nbitcoinj-core = { id = "org.bitcoinj", version = "1" }\n',
+                encoding="utf-8")
+            Path(tmp, "Pipfile.lock").write_text(json.dumps(
+                {"default": {"requests": {}, "flask": {}}}), encoding="utf-8")
+            Path(tmp, "package-lock.json").write_text(json.dumps({
+                "lockfileVersion": 3, "packages": {
+                    "": {"name": "elliptic", "dependencies": {"express": "^4"}},
+                    "node_modules/express": {"version": "4.0.0"}}}),
+                encoding="utf-8")
+            Path(tmp, "Cargo.lock").write_text(
+                '[[package]]\nname = "rsa"\nversion = "0.1.0"\n'
+                'dependencies = ["serde"]\n'
+                '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
