@@ -3,7 +3,8 @@
 Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
-(*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj, and lockfiles
+(*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj/*.fsproj/*.vbproj,
+Directory.Packages.props, legacy packages.config, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
 composer.lock, Gemfile.lock) to the
@@ -84,7 +85,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile"}  # plus *.versions.toml, *.gemspec, *.csproj
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj
 
 
 def _norm(name: str) -> str:
@@ -708,29 +709,94 @@ def _parse_gemspec(text: str, rel: str) -> list[dict]:
     return out
 
 
-def _parse_csproj(text: str, rel: str) -> list[dict]:
-    """NuGet *.csproj: <PackageReference Include="..."/> (and Update=,
-    which re-pins a centrally declared package) labeled direct.
-    XML comments are stripped first, so a commented-out reference
-    never flags; the project's own <AssemblyName>/<PackageId>,
-    <ProjectReference> paths, plain assembly <Reference> items and
-    <PackageReference Remove="..."/> (explicitly removed) never
-    self-flag. Attribute order and single/double quotes vary;
-    a child <Version> element form still carries Include=.
-    PrivateAssets="all" still installs the package, so it stays
-    direct. Central versions in Directory.Packages.props
-    (<PackageVersion>) are not parsed here."""
-    # Blank comments but keep their newlines so line numbers stay true.
-    text = re.sub(r"<!--.*?-->",
+def _blank_xml_comments(text: str) -> str:
+    """Blank XML comments but keep their newlines so line numbers
+    stay true and a commented-out reference never flags."""
+    return re.sub(r"<!--.*?-->",
                   lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+
+
+def _xml_items(text: str, rel: str, tags_kinds) -> list[dict]:
+    """Shared NuGet XML item scan: <Tag Include=/Update="id"> for each
+    (tag, kind) in tags_kinds. Remove= items never match (explicitly
+    removed); a name declared under two kinds is reported once, with
+    direct winning over catalog/development. Attribute order and
+    single/double quotes vary."""
+    text = _blank_xml_comments(text)
+    best: dict[str, tuple[str, int, str]] = {}
+    order: list[str] = []
+    for tag, kind in tags_kinds:
+        for m in re.finditer(rf"<{tag}\b([^>]*)>", text):
+            inc = re.search(r"""\b(?:Include|Update)\s*=\s*(['"])([^'"]+)\1""",
+                            m.group(1))
+            if not inc:
+                continue
+            name = inc.group(2)
+            key = _norm(name)
+            line = text.count("\n", 0, m.start()) + 1
+            if key not in best:
+                best[key] = (name, line, kind)
+                order.append(key)
+            elif kind == "direct" and best[key][2] != "direct":
+                best[key] = (name, line, kind)
+    out = []
+    for key in order:
+        name, line, kind = best[key]
+        f = _finding(name, rel, line, kind)
+        if f:
+            out.append(f)
+    return out
+
+
+def _parse_dotnet_project(text: str, rel: str) -> list[dict]:
+    """NuGet *.csproj/*.fsproj/*.vbproj: <PackageReference
+    Include="..."/> (and Update=, which re-pins a centrally declared
+    package) labeled direct. The project's own
+    <AssemblyName>/<PackageId>, <ProjectReference> paths, plain
+    assembly <Reference> items and <PackageReference Remove="..."/>
+    never self-flag. A child <Version> element form still carries
+    Include=. PrivateAssets="all" still installs the package, so it
+    stays direct."""
+    return _xml_items(text, rel, [("PackageReference", "direct")])
+
+
+_parse_csproj = _parse_dotnet_project
+
+
+def _parse_directory_packages_props(text: str, rel: str) -> list[dict]:
+    """Central package management Directory.Packages.props:
+    <PackageVersion Include="..."/> declares a central version,
+    labeled catalog — a declared version is not proof any project
+    references it (the referencing <PackageReference> in a project
+    file is the direct finding). <GlobalPackageReference> applies to
+    every project under the directory, so it is labeled direct and
+    wins over a catalog entry for the same package. Commented-out
+    and Remove= items never flag."""
+    return _xml_items(text, rel, [("PackageVersion", "catalog"),
+                                  ("GlobalPackageReference", "direct")])
+
+
+def _parse_packages_config(text: str, rel: str) -> list[dict]:
+    """Legacy NuGet packages.config: <package id="..." version="..."/>
+    labeled direct, or development when developmentDependency="true"
+    (installed exposure, not shipped runtime). Commented-out entries
+    never flag; only the id attribute is matched, so a version or
+    targetFramework string naming a library cannot self-flag."""
+    text = _blank_xml_comments(text)
     out, seen = [], set()
-    for m in re.finditer(r"<PackageReference\b([^>]*)>", text):
-        inc = re.search(r"""\b(?:Include|Update)\s*=\s*(['"])([^'"]+)\1""",
-                        m.group(1))
-        if not inc or _norm(inc.group(2)) in seen:
+    for m in re.finditer(r"<package\b([^>]*)>", text):
+        attrs = m.group(1)
+        idm = re.search(r"""\bid\s*=\s*(['"])([^'"]+)\1""", attrs,
+                        flags=re.I)
+        if not idm or _norm(idm.group(2)) in seen:
             continue
-        seen.add(_norm(inc.group(2)))
-        f = _finding(inc.group(2), rel, text.count("\n", 0, m.start()) + 1)
+        seen.add(_norm(idm.group(2)))
+        dev = re.search(
+            r"""\bdevelopmentDependency\s*=\s*(['"])true\1""",
+            attrs, flags=re.I)
+        f = _finding(idm.group(2), rel,
+                     text.count("\n", 0, m.start()) + 1,
+                     "development" if dev else "direct")
         if f:
             out.append(f)
     return out
@@ -757,6 +823,8 @@ _PARSERS = {
     "gemfile.lock": _parse_gemfile_lock,
     "composer.json": _parse_composer_json,
     "gemfile": _parse_gemfile,
+    "directory.packages.props": _parse_directory_packages_props,
+    "packages.config": _parse_packages_config,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
@@ -772,8 +840,9 @@ def scan_manifests(root: str | Path) -> list[dict]:
             parser = _parse_version_catalog
         if parser is None and path.name.lower().endswith(".gemspec"):
             parser = _parse_gemspec
-        if parser is None and path.name.lower().endswith(".csproj"):
-            parser = _parse_csproj
+        if parser is None and path.name.lower().endswith(
+                (".csproj", ".fsproj", ".vbproj")):
+            parser = _parse_dotnet_project
         if not parser or not path.is_file():
             continue
         try:
