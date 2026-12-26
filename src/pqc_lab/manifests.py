@@ -8,7 +8,7 @@ Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
 legacy packages.config, *.nuspec, Paket paket.dependencies/
 paket.references (incl. per-project *.paket.references),
 Dart/Flutter pubspec.yaml, SwiftPM Package.swift, CocoaPods Podfile/
-*.podspec (+ *.podspec.json),
+*.podspec (+ *.podspec.json), Conda environment.yml/environment.yaml,
 and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
@@ -135,7 +135,23 @@ POD_KNOWN: dict[str, tuple[str, str, str]] = {
     "joseswift": ("RSA/ECDSA (library)", "medium", "Audit JOSE/JWS signing algorithms; plan ML-DSA migration for asymmetric tokens."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
+# Conda package names, matched ONLY in environment.yml/.yaml:
+# native-library names (openssl, libsodium, botan) are generic
+# across ecosystems and must not flag elsewhere.
+CONDA_KNOWN: dict[str, tuple[str, str, str]] = {
+    "openssl": ("RSA/ECDSA/Ed25519 (library)", "medium", "OpenSSL: audit which algorithms are used; recent OpenSSL supports ML-KEM/ML-DSA/hybrid groups."),
+    "libopenssl": ("RSA/ECDSA/Ed25519 (library)", "medium", "OpenSSL: audit which algorithms are used; recent OpenSSL supports ML-KEM/ML-DSA/hybrid groups."),
+    "pyopenssl": ("RSA/ECDSA (library)", "medium", "OpenSSL wrapper: audit certificate/signature algorithms; plan ML-DSA migration."),
+    "libsodium": ("Ed25519/X25519 (library)", "medium", "Audit which primitives are used; plan ML-DSA + hybrid key exchange."),
+    "m2crypto": ("RSA/ECDSA (library)", "medium", "OpenSSL wrapper: audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "botan": ("RSA/ECDSA/Ed25519 (library)", "medium", "Botan: audit which algorithms are used; recent Botan supports ML-KEM/ML-DSA."),
+    "mbedtls": ("RSA/ECDSA (library)", "medium", "Mbed TLS: audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "gnutls": ("RSA/ECDSA/Ed25519 (library)", "medium", "GnuTLS: audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "libsecp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+}
+
+
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock", "environment.yml", "environment.yaml"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
 
 def _norm(name: str) -> str:
@@ -1454,6 +1470,71 @@ def _parse_podspec_json(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _conda_name(spec: str) -> str | None:
+    """Package name from a conda/pip spec: strip quotes, a
+    `channel::` prefix and any version/build/extras suffix."""
+    spec = spec.strip().strip("'\"")
+    if not spec or spec.startswith(("-", ".", "/")) or "://" in spec:
+        return None
+    if "::" in spec:
+        spec = spec.rsplit("::", 1)[1]
+    m = re.match(r"([A-Za-z0-9][A-Za-z0-9_.-]*)", spec)
+    return m.group(1) if m else None
+
+
+def _parse_conda_env(text: str, rel: str) -> list[dict]:
+    """Conda environment.yml/.yaml: list items under the top-level
+    `dependencies:` key are direct, including the nested `- pip:`
+    sub-list (pip specs). Flow style `dependencies: [a, b]` counts
+    too. The environment's own `name:`, `channels:`, `variables:`,
+    `prefix:` and comments never flag; a `channel::name` prefix is
+    stripped. Indentation-scoped, no YAML library."""
+    out = []
+    seen: set[str] = set()
+
+    def emit(spec: str, line: int) -> None:
+        name = _conda_name(spec)
+        if not name or _norm(name) in seen:
+            return
+        seen.add(_norm(name))
+        f = _finding(name, rel, line, "direct", CONDA_KNOWN)
+        if f:
+            out.append(f)
+
+    in_deps = False
+    pip_indent: int | None = None
+    for i, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        stripped = raw.strip()
+        if indent == 0:
+            in_deps = False
+            pip_indent = None
+            m = re.match(r"dependencies\s*:\s*(.*)$", stripped)
+            if m:
+                in_deps = True
+                rest = m.group(1).split("#", 1)[0].strip()
+                if rest.startswith("[") and rest.endswith("]"):
+                    for spec in rest[1:-1].split(","):
+                        emit(spec, i)
+            continue
+        if not in_deps:
+            continue
+        if pip_indent is not None and indent <= pip_indent:
+            pip_indent = None
+        m = re.match(r"-\s+(.+)$", stripped)
+        if not m:
+            continue
+        item = m.group(1).split(" #", 1)[0].strip()
+        if pip_indent is None and item.rstrip(":").strip("'\"") == "pip" \
+                and item.endswith(":"):
+            pip_indent = indent
+            continue
+        emit(item, i)
+    return out
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -1490,6 +1571,8 @@ _PARSERS = {
     "package.resolved": _parse_package_resolved,
     "podfile": _parse_podfile,
     "podfile.lock": _parse_podfile_lock,
+    "environment.yml": _parse_conda_env,
+    "environment.yaml": _parse_conda_env,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
