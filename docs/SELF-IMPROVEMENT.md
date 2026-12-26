@@ -78,7 +78,12 @@ Every iteration records, before implementation:
     and Pipfile.~~ Done 2026-12-26 (iteration 10; fixture recall
     0/7 → 7/7, clean fixtures 0 FP incl. project-name/comment traps;
     version catalogs/lockfiles remain).
-13. Manifest scanning for Gradle version catalogs
+13. ~~Manifest scanning for Gradle version catalogs
     (`gradle/libs.versions.toml`) and lockfiles (Pipfile.lock,
-    package-lock.json, Cargo.lock); metric: same labeled-fixture
-    recall/FP discipline, transitive deps labeled as such.
+    package-lock.json, Cargo.lock).~~ Done 2026-12-26 (iteration 11;
+    fixture recall 0/10 → 10/10, clean fixtures 0 FP incl.
+    plugin-alias/workspace-root traps, `dependency_kind` labels
+    direct/transitive/lockfile-resolved/catalog).
+14. Manifest scanning for `go.sum`, `yarn.lock` and `pnpm-lock.yaml`;
+    metric: same labeled-fixture recall/FP discipline, transitive
+    labeling where the format records it.
