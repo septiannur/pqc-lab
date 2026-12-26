@@ -467,3 +467,49 @@ class TestGemspec(unittest.TestCase):
                 '  spec.add_development_dependency "rspec"\n'
                 "end\n", encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestCsproj(unittest.TestCase):
+    """Iteration 16: NuGet *.csproj PackageReference scanning."""
+
+    def test_recall_csproj(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "app.csproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n'
+                '  <ItemGroup>\n'
+                '    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />\n'
+                '    <PackageReference Version="7.0.0" Include="NBitcoin" />\n'
+                "    <PackageReference Update='NSec.Cryptography' Version='24.4.0' />\n"
+                '    <PackageReference Include="Sodium.Core" PrivateAssets="all">\n'
+                '      <Version>1.3.0</Version>\n'
+                '    </PackageReference>\n'
+                '    <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.0.0" />\n'
+                '    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 5, findings)
+            self.assertTrue(all(f["dependency_kind"] == "direct"
+                                for f in findings))
+            self.assertEqual({f["severity"] for f in findings},
+                             {"high", "medium"})
+
+    def test_clean_csproj_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own assembly/package id, commented-out reference,
+            # ProjectReference path, plain Reference and an explicit
+            # Remove never flag.
+            Path(tmp, "NBitcoin.csproj").write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n'
+                '  <PropertyGroup>\n'
+                '    <AssemblyName>NBitcoin</AssemblyName>\n'
+                '    <PackageId>BouncyCastle.Cryptography</PackageId>\n'
+                '    <Description>NSec.Cryptography helpers</Description>\n'
+                '  </PropertyGroup>\n'
+                '  <!-- <PackageReference Include="Sodium.Core" Version="1.0" /> -->\n'
+                '  <ItemGroup>\n'
+                '    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />\n'
+                '    <PackageReference Remove="Microsoft.IdentityModel.Tokens" />\n'
+                '    <ProjectReference Include="../NBitcoin/NBitcoin.csproj" />\n'
+                '    <Reference Include="BouncyCastle.Cryptography" />\n'
+                '  </ItemGroup>\n</Project>\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
