@@ -150,7 +150,12 @@ Every iteration records, before implementation:
     clean fixtures 0 FP incl. own-name/comment/path/name-label/
     string-literal/local-pin traps, Swift identities
     SwiftPM-scoped; CocoaPods remains).
-25. Manifest scanning for CocoaPods `Podfile` + `Podfile.lock`;
-    metric: same labeled-fixture recall/FP discipline,
-    known-library additions verified against their official
-    repos/podspecs.
+25. ~~Manifest scanning for CocoaPods `Podfile` + `Podfile.lock`.~~
+    Done 2026-12-26 (iteration 23; fixture recall 0/9 → 9/9, clean
+    fixtures 0 FP incl. comment/target-name/local-path/checksum/
+    nested-dependency traps, pod names CocoaPods-scoped, subspecs
+    match on root pod; `*.podspec` remains).
+26. Manifest scanning for CocoaPods `*.podspec`
+    (`s.dependency 'Name'`, incl. subspec-scoped
+    `ss.dependency`); metric: same labeled-fixture recall/FP
+    discipline, own `s.name`/summary/comment traps.
