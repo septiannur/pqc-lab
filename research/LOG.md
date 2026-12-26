@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 16: NuGet *.csproj (backlog #18)
+- Hypothesis: .NET projects whose crypto dependencies are declared
+  only as NuGet `<PackageReference>` items in `*.csproj` are
+  invisible to manifest scanning.
+- Metric: labeled fixture recall before vs after (5 vulnerable/
+  medium deps incl. reversed attribute order, `Update=`, single
+  quotes, child `<Version>` and `PrivateAssets="all"` forms), 0
+  false positives on a clean fixture incl. own
+  `<AssemblyName>`/`<PackageId>`, description mention, commented-out
+  reference, `<ProjectReference>` path, plain assembly `<Reference>`
+  and `<PackageReference Remove=...>`; known-library additions
+  verified against NuGet package ids; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/5 findings on the fixture, after: 5/5
+  with true line numbers, suite 46/46. `src/pqc_lab/manifests.py`:
+  `*.csproj` matched on `<PackageReference Include=/Update=>` only,
+  labeled `direct` (`PrivateAssets="all"` still installs, so it
+  stays direct); XML comments blanked newline-preservingly so a
+  commented-out reference never flags and line numbers stay true.
+  New known NuGet ids (verified via package pages/docs 2026-12-26):
+  BouncyCastle.Cryptography, Portable.BouncyCastle, NBitcoin,
+  NBitcoin.Secp256k1, Nethereum.Signer, NSec.Cryptography,
+  Sodium.Core, Microsoft.IdentityModel.Tokens. Caveats unchanged:
+  library presence ≠ algorithm used; central package management
+  (`Directory.Packages.props` `<PackageVersion>`), legacy
+  `packages.config` and `*.fsproj`/`*.vbproj` remain (backlog #19).
+
 ## 2026-12-26 — Iteration 15: *.gemspec (backlog #17)
 - Hypothesis: Ruby gems whose crypto dependencies are declared only
   in the `.gemspec` (the file the Gemfile `gemspec` directive pulls
