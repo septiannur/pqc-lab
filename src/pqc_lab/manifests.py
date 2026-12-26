@@ -4,7 +4,8 @@ Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), and lockfiles (Pipfile.lock, package-lock.json,
-Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml) to the
+Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
+composer.lock, Gemfile.lock) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -54,6 +55,17 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "bcpkix-jdk18on": ("RSA/ECDSA (library)", "medium", "Bouncy Castle PKIX: audit certificate/signature algorithms; plan ML-DSA migration."),
     "bitcoinj-core": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
     "curve25519-java": ("Ed25519/X25519", "high", "Ed25519/X25519 fall to Shor; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    # PHP (Composer vendor/package)
+    "phpseclib/phpseclib": ("RSA/ECDSA/Ed25519 (library)", "medium", "Audit which algorithms are used; plan ML-KEM/ML-DSA migration."),
+    "mdanter/ecc": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "simplito/elliptic-php": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "paragonie/sodium-compat": ("Ed25519/X25519 (library)", "medium", "Audit which primitives are used; plan ML-DSA + hybrid key exchange."),
+    # Ruby gems
+    "ed25519": ("Ed25519", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "rbnacl": ("Ed25519/X25519", "high", "Ed25519/X25519 fall to Shor; plan ML-DSA + hybrid X25519+ML-KEM-768."),
+    "rbsecp256k1": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "eth": ("ECDSA/secp256k1", "high", "Plan ML-DSA/SLH-DSA signature migration."),
+    "jwt": ("RSA/ECDSA (library)", "medium", "Audit JWT signing algorithms; plan ML-DSA migration for asymmetric tokens."),
     # Post-quantum libraries (positive signal, no score deduction)
     "liboqs-python": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
     "pqcrypto": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
@@ -62,7 +74,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml"}  # plus *.versions.toml
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock"}  # plus *.versions.toml
 
 
 def _norm(name: str) -> str:
@@ -536,6 +548,79 @@ def _parse_pnpm_lock(text: str, rel: str) -> list[dict]:
     return _emit(pairs, text, rel)
 
 
+def _parse_poetry_lock(text: str, rel: str) -> list[dict]:
+    """poetry.lock: [[package]] entries only (names inside
+    [package.dependencies] tables and descriptions never self-flag).
+    Direct vs transitive is not recorded, so findings are labeled
+    lockfile-resolved."""
+    names: list[str] = []
+    try:
+        import tomllib
+        packages = tomllib.loads(text).get("package")
+    except Exception:
+        packages = None
+    if isinstance(packages, list):
+        names = [str(pkg["name"]) for pkg in packages
+                 if isinstance(pkg, dict) and pkg.get("name")]
+    else:  # malformed TOML fallback: name = in each [[package]] block
+        for block in re.split(r"\[\[package\]\]", text)[1:]:
+            m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+            if m:
+                names.append(m.group(1))
+    return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+
+def _parse_composer_lock(text: str, rel: str) -> list[dict]:
+    """composer.lock: `name` of packages/packages-dev entries only
+    (require keys and descriptions inside entries never self-flag).
+    Direct vs transitive is not recorded, so findings are labeled
+    lockfile-resolved."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    names = []
+    for section in ("packages", "packages-dev"):
+        entries = data.get(section)
+        if isinstance(entries, list):
+            names.extend(str(e["name"]) for e in entries
+                         if isinstance(e, dict) and e.get("name"))
+    return _emit([(n, "lockfile-resolved") for n in names], text, rel)
+
+
+def _parse_gemfile_lock(text: str, rel: str) -> list[dict]:
+    """Gemfile.lock: resolved gems are the 4-space `specs:` entries
+    under GEM/GIT (6-space nested dependency lines never self-flag;
+    PATH specs are the project's own/local gems and are skipped).
+    DEPENDENCIES records direct gems, so other resolved gems are
+    transitive; a name only in DEPENDENCIES is not resolved here."""
+    resolved: list[str] = []
+    direct: set[str] = set()
+    section = None
+    in_specs = False
+    for raw in text.splitlines():
+        if raw and not raw[0].isspace():
+            section = raw.strip()
+            in_specs = False
+            continue
+        if section in ("GEM", "GIT"):
+            if raw.strip() == "specs:":
+                in_specs = True
+                continue
+            if in_specs:
+                m = re.match(r"^    ([A-Za-z0-9_.-]+) \(", raw)
+                if m:
+                    resolved.append(m.group(1))
+        elif section == "DEPENDENCIES":
+            m = re.match(r"^  ([A-Za-z0-9_.-]+)(?:\s|!|$)", raw)
+            if m:
+                direct.add(_norm(m.group(1)))
+    pairs = [(n, "direct" if _norm(n) in direct else "transitive")
+             for n in resolved]
+    return _emit(pairs, text, rel)
+
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -552,6 +637,9 @@ _PARSERS = {
     "go.sum": _parse_go_sum,
     "yarn.lock": _parse_yarn_lock,
     "pnpm-lock.yaml": _parse_pnpm_lock,
+    "poetry.lock": _parse_poetry_lock,
+    "composer.lock": _parse_composer_lock,
+    "gemfile.lock": _parse_gemfile_lock,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
