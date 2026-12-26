@@ -37,7 +37,8 @@ It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfi
 `package.json`, `Cargo.toml`, `go.mod`, Maven `pom.xml`, Gradle
 `build.gradle`/`build.gradle.kts`, Gradle version catalogs
 `*.versions.toml`, and lockfiles `Pipfile.lock`/`package-lock.json`/
-`Cargo.lock` — lockfile findings carry a `dependency_kind` of
+`Cargo.lock`/`go.sum`/`yarn.lock`/`pnpm-lock.yaml` — lockfile findings
+carry a `dependency_kind` of
 direct/transitive/lockfile-resolved) and maps known crypto libraries (e.g. `rsa`,
 `elliptic`, `ed25519-dalek`, `go-ethereum`) to the algorithms they
 typically provide; known PQC libraries (`liboqs-python`, `pqcrypto`,
