@@ -98,7 +98,14 @@ Every iteration records, before implementation:
     2026-12-26 (iteration 14; fixture recall 0/7 → 7/7, clean
     fixtures 0 FP incl. own-name/suggest/conflict/comment/path:
     traps; `.gemspec` remains).
-17. Manifest scanning for `*.gemspec` (`add_dependency`/
+17. ~~Manifest scanning for `*.gemspec` (`add_dependency`/
     `add_runtime_dependency`, pairing the Gemfile `gemspec`
-    directive); metric: same labeled-fixture recall/FP discipline,
-    own-name/comment/`add_development_dependency` handling stated.
+    directive).~~ Done 2026-12-26 (iteration 15; fixture recall
+    0/5 → 5/5, clean fixture 0 FP incl. own-name/summary/comment
+    traps; `add_development_dependency` labeled `development`,
+    runtime wins on duplicates).
+18. Manifest scanning for NuGet `*.csproj`
+    (`<PackageReference Include=...>`, pairing .NET crypto
+    libraries such as BouncyCastle); metric: same labeled-fixture
+    recall/FP discipline, own-assembly-name/comment handling
+    stated, known-library additions verified against NuGet names.
