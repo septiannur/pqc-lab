@@ -4,10 +4,11 @@ Maps well-known crypto packages in requirements.txt, pyproject.toml,
 Pipfile, package.json, Cargo.toml, go.mod, Maven pom.xml, Gradle
 build.gradle/build.gradle.kts, Gradle version catalogs
 (*.versions.toml), composer.json, Gemfile, *.gemspec, NuGet *.csproj/*.fsproj/*.vbproj,
-Directory.Packages.props, legacy packages.config, and lockfiles
+Directory.Packages.props, Directory.Build.props/Directory.Build.targets,
+legacy packages.config, and lockfiles
 (Pipfile.lock, package-lock.json,
 Cargo.lock, go.sum, yarn.lock, pnpm-lock.yaml, poetry.lock,
-composer.lock, Gemfile.lock) to the
+composer.lock, Gemfile.lock, packages.lock.json, project.assets.json) to the
 quantum-vulnerable (or post-quantum)
 algorithms they typically provide. Triage only: presence of a library
 does not prove which algorithm a project actually uses, and absence
@@ -85,7 +86,7 @@ KNOWN: dict[str, tuple[str, str, str]] = {
     "liboqs": ("ML-KEM/ML-DSA (PQC)", "info", "PQC library present; verify standardized parameter sets (ML-KEM-768, ML-DSA-65)."),
 }
 
-MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets"}  # plus *.versions.toml, *.gemspec, *.csproj/*.fsproj/*.vbproj
 
 
 def _norm(name: str) -> str:
@@ -718,27 +719,35 @@ def _blank_xml_comments(text: str) -> str:
 
 def _xml_items(text: str, rel: str, tags_kinds) -> list[dict]:
     """Shared NuGet XML item scan: <Tag Include=/Update="id"> for each
-    (tag, kind) in tags_kinds. Remove= items never match (explicitly
-    removed); a name declared under two kinds is reported once, with
-    direct winning over catalog/development. Attribute order and
-    single/double quotes vary."""
+    (tag, kind[, include_only]) in tags_kinds. Remove= items never
+    match (explicitly removed); a name declared under two kinds is
+    reported once, with direct winning over catalog/development.
+    Attribute order and single/double quotes vary. MSBuild item lists
+    are semicolon-separated, so Include="A;B" yields both ids;
+    property/item expressions ($(..), @(..)) and wildcards are not
+    literal ids and never flag."""
     text = _blank_xml_comments(text)
     best: dict[str, tuple[str, int, str]] = {}
     order: list[str] = []
-    for tag, kind in tags_kinds:
+    for entry in tags_kinds:
+        tag, kind = entry[0], entry[1]
+        include_only = len(entry) > 2 and entry[2]
+        attr = "Include" if include_only else "(?:Include|Update)"
         for m in re.finditer(rf"<{tag}\b([^>]*)>", text):
-            inc = re.search(r"""\b(?:Include|Update)\s*=\s*(['"])([^'"]+)\1""",
+            inc = re.search(rf"""\b{attr}\s*=\s*(['"])([^'"]+)\1""",
                             m.group(1))
             if not inc:
                 continue
-            name = inc.group(2)
-            key = _norm(name)
             line = text.count("\n", 0, m.start()) + 1
-            if key not in best:
-                best[key] = (name, line, kind)
-                order.append(key)
-            elif kind == "direct" and best[key][2] != "direct":
-                best[key] = (name, line, kind)
+            for name in (n.strip() for n in inc.group(2).split(";")):
+                if not name or any(c in name for c in "$@*%"):
+                    continue
+                key = _norm(name)
+                if key not in best:
+                    best[key] = (name, line, kind)
+                    order.append(key)
+                elif kind == "direct" and best[key][2] != "direct":
+                    best[key] = (name, line, kind)
     out = []
     for key in order:
         name, line, kind = best[key]
@@ -802,6 +811,97 @@ def _parse_packages_config(text: str, rel: str) -> list[dict]:
     return out
 
 
+def _parse_directory_build(text: str, rel: str) -> list[dict]:
+    """Shared MSBuild Directory.Build.props/Directory.Build.targets:
+    MSBuild auto-imports the nearest such file into every project
+    under its directory, so a <PackageReference Include="..."/> here
+    applies to all of them — labeled shared-direct (a Condition=
+    still counts: conditional exposure is exposure). Only Include=
+    adds a package here: Update= merely modifies a reference the
+    project itself declares (that declaration is the direct
+    finding), and <PackageVersion>/<GlobalPackageReference> are
+    inert outside Directory.Packages.props, so none of those flag.
+    Commented-out and Remove= items never flag. Caveat: a nearer
+    Directory.Build.* shadowing this one for some projects is not
+    modeled."""
+    return _xml_items(text, rel, [("PackageReference", "shared-direct", True)])
+
+
+def _parse_packages_lock_json(text: str, rel: str) -> list[dict]:
+    """NuGet packages.lock.json: dependencies.<tfm>.<id> entries with
+    a type field — Direct is direct, Transitive (incl.
+    CentralTransitive pinning) is transitive; a missing/unknown type
+    is lockfile-resolved. Only resolved entry keys are matched, so a
+    name appearing inside an entry's own dependencies map or a
+    requested/resolved version string never self-flags. A package
+    direct under any target framework is reported direct."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    names_kinds = []
+    for section in (data.get("dependencies") or {}).values():
+        if not isinstance(section, dict):
+            continue
+        for name, spec in section.items():
+            dep_type = str((spec or {}).get("type", "")).lower() \
+                if isinstance(spec, dict) else ""
+            if dep_type == "direct":
+                kind = "direct"
+            elif "transitive" in dep_type:
+                kind = "transitive"
+            else:
+                kind = "lockfile-resolved"
+            names_kinds.append((name, kind))
+    return _emit(names_kinds, text, rel)
+
+
+def _parse_project_assets_json(text: str, rel: str) -> list[dict]:
+    """NuGet restore output project.assets.json (usually under obj/):
+    project.frameworks.<tfm>.dependencies records the project's own
+    references (target Package = direct; target Project is a project
+    reference, never a package), while targets/libraries entries of
+    type package are the resolved graph — anything resolved but not
+    direct is transitive. Entries of type project (the project
+    itself / project references, even when named like a library) and
+    names appearing only inside a package's dependencies map or in
+    restore metadata never flag."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    names_kinds = []
+    project = data.get("project") or {}
+    for framework in (project.get("frameworks") or {}).values():
+        if not isinstance(framework, dict):
+            continue
+        for name, spec in (framework.get("dependencies") or {}).items():
+            target = str((spec or {}).get("target", "")).lower() \
+                if isinstance(spec, dict) else ""
+            if target == "project":
+                continue
+            names_kinds.append((name, "direct"))
+    for section_name in ("targets", "libraries"):
+        section = data.get(section_name) or {}
+        if not isinstance(section, dict):
+            continue
+        # targets is {tfm: {"Id/Version": {...}}}; libraries is flat.
+        groups = section.values() if section_name == "targets" else [section]
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for key, spec in group.items():
+                if not isinstance(spec, dict) or \
+                        str(spec.get("type", "")).lower() != "package":
+                    continue
+                names_kinds.append((key.rsplit("/", 1)[0], "transitive"))
+    return _emit(names_kinds, text, rel)
+
+
 _PARSERS = {
     "requirements.txt": _parse_requirements,
     "package.json": _parse_package_json,
@@ -825,6 +925,10 @@ _PARSERS = {
     "gemfile": _parse_gemfile,
     "directory.packages.props": _parse_directory_packages_props,
     "packages.config": _parse_packages_config,
+    "packages.lock.json": _parse_packages_lock_json,
+    "project.assets.json": _parse_project_assets_json,
+    "directory.build.props": _parse_directory_build,
+    "directory.build.targets": _parse_directory_build,
 }
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
