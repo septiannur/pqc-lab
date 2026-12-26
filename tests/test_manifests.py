@@ -732,3 +732,103 @@ class TestDotnetLockAndShared(unittest.TestCase):
                 '    <PackageReference Remove="Sodium.Core" />\n'
                 '  </ItemGroup>\n</Project>\n', encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestNuspecPaket(unittest.TestCase):
+    """Iteration 19: *.nuspec, paket.dependencies, paket.lock
+    (backlog #21)."""
+
+    def test_recall_nuspec_paket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "MyLib.nuspec").write_text(
+                '<?xml version="1.0"?>\n<package>\n  <metadata>\n'
+                '    <id>MyLib</id>\n    <dependencies>\n'
+                '      <dependency id="BouncyCastle.Cryptography" version="2.4.0" />\n'
+                '      <group targetFramework="net8.0">\n'
+                "        <dependency id='NBitcoin' version='7.0.0' />\n"
+                '      </group>\n'
+                '      <group targetFramework="netstandard2.0">\n'
+                '        <dependency id="Newtonsoft.Json" version="13.0.3" />\n'
+                '        <dependency id="Microsoft.IdentityModel.Tokens" version="8.0.0" />\n'
+                '      </group>\n    </dependencies>\n'
+                '  </metadata>\n</package>\n', encoding="utf-8")
+            Path(tmp, "paket.dependencies").write_text(
+                'source https://api.nuget.org/v3/index.json\n'
+                'nuget Newtonsoft.Json ~> 13.0\n'
+                'nuget Sodium.Core ~> 1.3 // crypto\n'
+                'clitool Nethereum.Signer\n'
+                'group Test\n'
+                '    source https://api.nuget.org/v3/index.json\n'
+                '    nuget NSec.Cryptography >= 24.0\n',
+                encoding="utf-8")
+            Path(tmp, "paket.lock").write_text(
+                'NUGET\n'
+                '  remote: https://api.nuget.org/v3/index.json\n'
+                '    Newtonsoft.Json (13.0.3)\n'
+                '    Portable.BouncyCastle (1.9.0)\n'
+                '    NBitcoin.Secp256k1 (3.0.0)\n'
+                '      Newtonsoft.Json (>= 13.0.1)\n'
+                'GROUP: Build\n'
+                'NUGET\n'
+                '  remote: https://api.nuget.org/v3/index.json\n'
+                '    Sodium.Core (1.3.0)\n', encoding="utf-8")
+            findings = scan_manifests(tmp)
+            self.assertEqual(len(findings), 9, findings)
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            # nuspec dependencies (plain + group-scoped) are direct.
+            self.assertEqual(kinds[("MyLib.nuspec",
+                                    "BouncyCastle.Cryptography")], "direct")
+            self.assertEqual(kinds[("MyLib.nuspec", "NBitcoin")], "direct")
+            self.assertEqual(
+                kinds[("MyLib.nuspec", "Microsoft.IdentityModel.Tokens")],
+                "direct")
+            # paket.dependencies nuget/clitool lines are direct,
+            # including indented group members.
+            self.assertEqual(kinds[("paket.dependencies", "Sodium.Core")],
+                             "direct")
+            self.assertEqual(
+                kinds[("paket.dependencies", "Nethereum.Signer")], "direct")
+            self.assertEqual(
+                kinds[("paket.dependencies", "NSec.Cryptography")], "direct")
+            # paket.lock records no direct/transitive split.
+            self.assertEqual(kinds[("paket.lock", "Portable.BouncyCastle")],
+                             "lockfile-resolved")
+            self.assertEqual(kinds[("paket.lock", "NBitcoin.Secp256k1")],
+                             "lockfile-resolved")
+            self.assertEqual(kinds[("paket.lock", "Sodium.Core")],
+                             "lockfile-resolved")
+
+    def test_clean_nuspec_paket_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Own package id/description, commented-out and token ids,
+            # version strings, Paket comments/file deps/source/group
+            # names, nested lock mentions and non-NUGET lock sections
+            # never flag.
+            Path(tmp, "NBitcoin.nuspec").write_text(
+                '<package>\n  <metadata>\n    <id>NBitcoin</id>\n'
+                '    <description>Sodium.Core helpers</description>\n'
+                '    <dependencies>\n'
+                '      <!-- <dependency id="NSec.Cryptography" version="24" /> -->\n'
+                '      <dependency id="Newtonsoft.Json" version="BouncyCastle.Cryptography" />\n'
+                '      <dependency id="$cryptoPackage$" version="1.0" />\n'
+                '    </dependencies>\n  </metadata>\n</package>\n',
+                encoding="utf-8")
+            Path(tmp, "paket.dependencies").write_text(
+                'source https://example.com/NBitcoin/feed\n'
+                '// nuget Sodium.Core\n'
+                '# nuget NSec.Cryptography\n'
+                'nuget Newtonsoft.Json // not BouncyCastle.Cryptography\n'
+                'github forki/FsUnit FsUnit.fs\n'
+                'http https://example.com/Nethereum.Signer.fs\n'
+                'group Portable.BouncyCastle\n'
+                '    nuget FSharp.Core\n', encoding="utf-8")
+            Path(tmp, "paket.lock").write_text(
+                'NUGET\n'
+                '  remote: https://example.com/NBitcoin/feed\n'
+                '    Newtonsoft.Json (13.0.3)\n'
+                '      Sodium.Core (>= 1.3.0)\n'
+                'GITHUB\n'
+                '  remote: forki/FsUnit\n'
+                '    NSec.Cryptography (abc123)\n', encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
