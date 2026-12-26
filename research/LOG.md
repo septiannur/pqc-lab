@@ -3,6 +3,37 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-26 — Iteration 17: Directory.Packages.props + packages.config + fsproj/vbproj (backlog #19)
+- Hypothesis: .NET projects declaring crypto dependencies only via
+  central package management (`Directory.Packages.props`
+  `<PackageVersion>`), legacy `packages.config`, or F#/VB project
+  files (`*.fsproj`/`*.vbproj`) are invisible to manifest scanning
+  (iteration 16 covered `*.csproj` only).
+- Metric: labeled fixture recall before vs after (7 vulnerable/
+  medium deps across the four formats, incl. `Update=`, single
+  quotes, `<GlobalPackageReference>` and
+  `developmentDependency="true"` forms), 0 false positives on clean
+  fixtures incl. commented-out entries, `Remove=` items, own
+  `<AssemblyName>`/description mentions, `<ProjectReference>` paths
+  and a version string naming a library; catalog-vs-applied
+  labeling stated; full test suite passes.
+- Evaluation: 2026-12-26, same run.
+- Result: PASS — baseline 0/7 findings on the fixture (0/5 on the
+  initial probe), after: 7/7, suite 48/48.
+  `src/pqc_lab/manifests.py`: project-file parsing generalized to
+  `*.csproj`/`*.fsproj`/`*.vbproj` (`<PackageReference>` = `direct`);
+  `<PackageVersion>` labeled `catalog` (a declared central version
+  is not proof any project references it — the referencing
+  `<PackageReference>` is the direct finding), while
+  `<GlobalPackageReference>`, which applies to every project under
+  the directory, is `direct` and wins over a catalog entry for the
+  same package; `packages.config` `<package id=>` is `direct`, or
+  `development` with `developmentDependency="true"`. XML comments
+  blanked newline-preservingly throughout. Caveats unchanged:
+  library presence ≠ algorithm used; NuGet resolved lockfiles
+  (`packages.lock.json`, `project.assets.json`) and shared
+  `Directory.Build.props`/`targets` remain (backlog #20).
+
 ## 2026-12-26 — Iteration 16: NuGet *.csproj (backlog #18)
 - Hypothesis: .NET projects whose crypto dependencies are declared
   only as NuGet `<PackageReference>` items in `*.csproj` are
