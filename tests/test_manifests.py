@@ -305,3 +305,68 @@ class TestGoSumYarnPnpm(unittest.TestCase):
                 "    resolution: {integrity: sha512-y}\n",
                 encoding="utf-8")
             self.assertEqual(scan_manifests(tmp), [])
+
+
+class TestPoetryComposerGemfileLocks(unittest.TestCase):
+    """Iteration 13: poetry.lock, composer.lock, Gemfile.lock."""
+
+    def test_recall_poetry_composer_gemfile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "poetry.lock").write_text(
+                '[[package]]\nname = "requests"\nversion = "2.32.0"\n'
+                'description = "HTTP"\n[package.dependencies]\nurllib3 = ">=1.21"\n\n'
+                '[[package]]\nname = "cryptography"\nversion = "42.0.0"\n'
+                'description = "recipes"\n\n'
+                '[[package]]\nname = "pynacl"\nversion = "1.5.0"\n'
+                'description = "bindings"\n\n'
+                '[[package]]\nname = "liboqs-python"\nversion = "0.10.0"\n'
+                'description = "PQC"\n', encoding="utf-8")
+            Path(tmp, "composer.lock").write_text(json.dumps({
+                "packages": [
+                    {"name": "guzzlehttp/guzzle"},
+                    {"name": "phpseclib/phpseclib"},
+                    {"name": "mdanter/ecc"}],
+                "packages-dev": [{"name": "simplito/elliptic-php"}]}),
+                encoding="utf-8")
+            Path(tmp, "Gemfile.lock").write_text(
+                "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+                "    ed25519 (1.3.2)\n    jwt (2.8.0)\n"
+                "    rake (13.0.0)\n    rbnacl (7.1.0)\n\n"
+                "PLATFORMS\n  ruby\n\nDEPENDENCIES\n  ed25519\n  jwt\n  rake\n",
+                encoding="utf-8")
+            findings = scan_manifests(tmp)
+            vuln = [f for f in findings if f["severity"] in ("high", "medium")]
+            info = [f for f in findings if f["severity"] == "info"]
+            self.assertEqual(len(vuln), 8, findings)
+            self.assertEqual(len(info), 1, findings)  # liboqs-python
+            kinds = {(f["file"], f["snippet"].split(": ")[1].split(" ")[0]):
+                     f["dependency_kind"] for f in findings}
+            self.assertEqual(kinds[("poetry.lock", "cryptography")],
+                             "lockfile-resolved")
+            self.assertEqual(kinds[("composer.lock", "phpseclib/phpseclib")],
+                             "lockfile-resolved")
+            self.assertEqual(kinds[("Gemfile.lock", "ed25519")], "direct")
+            self.assertEqual(kinds[("Gemfile.lock", "rbnacl")], "transitive")
+
+    def test_clean_poetry_composer_gemfile_no_false_positives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Description/dependency-table mentions are not resolved
+            # packages; require keys/descriptions are not package names;
+            # PATH specs are the project's own gem, nested 6-space
+            # dependency lines and DEPENDENCIES-only names never flag.
+            Path(tmp, "poetry.lock").write_text(
+                '[[package]]\nname = "requests"\nversion = "2.32.0"\n'
+                'description = "not rsa or cryptography"\n'
+                '[package.dependencies]\nrsa = ">=4.9"\n', encoding="utf-8")
+            Path(tmp, "composer.lock").write_text(json.dumps({
+                "packages": [{"name": "acme/elliptic-tools",
+                              "description": "wraps phpseclib/phpseclib",
+                              "require": {"phpseclib/phpseclib": "^3.0"}}],
+                "packages-dev": []}), encoding="utf-8")
+            Path(tmp, "Gemfile.lock").write_text(
+                "PATH\n  remote: .\n  specs:\n    ed25519 (0.1.0)\n\n"
+                "GEM\n  remote: https://rubygems.org/\n  specs:\n"
+                "    rake (13.0.0)\n      ecdsa (>= 0.19)\n\n"
+                "PLATFORMS\n  ruby\n\nDEPENDENCIES\n  ed25519!\n  rake\n",
+                encoding="utf-8")
+            self.assertEqual(scan_manifests(tmp), [])
