@@ -196,14 +196,25 @@ critical options/extensions -- unknown critical options flagged,
 since OpenSSH rejects those certificates -- CA fingerprint, and
 signature verification against the embedded CA key for
 RSA/ECDSA/Ed25519/DSA CAs; a post-quantum subject key certified by a
-classical CA still counts quantum-vulnerable) are classified by
+classical CA still counts quantum-vulnerable) and OpenSSH key
+revocation lists (KRLs: certificate serial list/range/bitmap and
+key-ID sections scoped by CA fingerprint -- an empty CA applies to
+all CAs -- explicit-key and SHA1/SHA256 fingerprint sections,
+extensions and signature sections flagged, never verified;
+inventoried SSH keys/certificates are cross-checked against them
+with `revocation_status` revoked / not_revoked_by_inventoried_krl /
+not_checked, mirroring `ssh-keygen -Q` semantics including
+explicit/fingerprint matching of a certificate's subject key) are
+classified by
 OID / key type as
 quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
 X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA by their
 NIST CSOR OIDs, XMSS), or unknown (never guessed). Private-key blocks
 are counted and skipped without parsing. A verified signature is not
-chain validation: no trust anchor, name-constraint, policy or
-revocation check, and presence in a tree does not prove
+chain validation: no trust anchor, name-constraint or policy check,
+X.509 revocation (CRL/OCSP) is not checked, SSH revocation is checked
+only against KRLs present in the tree (absence from them proves
+nothing about any other list), and presence in a tree does not prove
 a key is in use. The pure-Python verifier is inventory/measurement
 only, not constant-time. Iteration 27 validated it against real OpenSSL 3.0 /
 ssh-keygen output (9/9 assets, sizes exact;
@@ -230,7 +241,12 @@ iteration 34 matched OpenSSH certificate fields against
 `ssh-keygen -L` on four real certificates (user/host, critical
 options, expired, valid-forever; Ed25519/ECDSA/RSA CA signatures
 verified, tampered principal invalid;
-`research/2026-12-28-ssh-certificates-real.json`, CBOM schema-valid).
+`research/2026-12-28-ssh-certificates-real.json`, CBOM schema-valid);
+iteration 35 matched KRL revocation verdicts against
+`ssh-keygen -Q` on two real `ssh-keygen -k` KRLs (serial, key-ID,
+explicit-key and SHA256-fingerprint revocations across 4 keys and
+2 certificates, CA key not revoked;
+`research/2026-12-28-ssh-krl-real.json`, CBOM schema-valid).
 PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
