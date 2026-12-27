@@ -152,8 +152,11 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
     for i, asset in enumerate(inventory.get("assets", [])):
         algorithm = asset["algorithm"]
         vulnerable = asset.get("quantum_vulnerable")
-        ref = algorithm_ref(algorithm, vulnerable)
         kind = asset.get("kind", "public-key")
+        # A KRL is revocation data, not an algorithm or key: it gets
+        # no algorithm component (that would invent one).
+        ref = None if kind == "ssh-krl" else algorithm_ref(
+            algorithm, vulnerable)
         properties = [
             {"name": "pqc-lab:kind", "value": kind},
             {"name": "pqc-lab:algorithm", "value": algorithm},
@@ -176,7 +179,13 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "max_intermediate_certificates_below",
                       "path_len_exceeded", "key_usage_status",
                       "key_usage_critical",
-                      "issuer_constraint_status"):
+                      "issuer_constraint_status", "revocation_status",
+                      "format_version", "krl_version", "generated_date",
+                      "comment", "revoked_explicit_keys",
+                      "revoked_fingerprints",
+                      "revoked_certificate_serials",
+                      "revoked_certificate_key_ids",
+                      "signature_sections"):
             if field in asset:
                 value = asset[field]
                 properties.append({"name": f"pqc-lab:{field.replace('_', '-')}",
@@ -186,7 +195,9 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
         for field in ("key_usage", "issuer_constraint_issues",
                       "constraint_notes", "principals", "critical_options",
                       "extensions", "unknown_critical_options",
-                      "certificate_notes"):
+                      "certificate_notes", "revocation_reasons",
+                      "revoked_by", "krl_notes",
+                      "explicit_key_fingerprints_sha256"):
             if asset.get(field):
                 properties.append({
                     "name": f"pqc-lab:{field.replace('_', '-')}",
@@ -235,6 +246,21 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                 "cryptoProperties": {
                     "assetType": "certificate",
                     "certificateProperties": cert_props,
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+        elif kind == "ssh-krl":
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/ssh-krl/{i}",
+                "name": f"OpenSSH KRL ({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "other",
+                    },
                 },
                 "evidence": {"occurrences": [
                     {"location": str(asset.get("file", ""))}]},

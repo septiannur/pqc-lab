@@ -64,6 +64,22 @@ the subject key or the CA key is classical. A verified SSH
 certificate signature proves only internal consistency -- anyone can
 mint a CA -- never that the CA is trusted.
 
+OpenSSH key revocation lists (KRLs, PROTOCOL.krl) found in a tree are
+parsed strictly (magic, format version 1, header, certificate /
+explicit-key / SHA1 / SHA256 fingerprint / extension / signature
+sections) and cross-checked against the inventoried SSH keys and
+certificates, mirroring ``ssh-keygen -Q`` semantics as measured
+against OpenSSH 9.6: explicit-key and fingerprint sections match a
+plain key and also a certificate's subject key (never the certificate
+blob itself), certificate sections match by CA fingerprint (an empty
+CA applies to all CAs) plus serial list/range/bitmap or key ID, an
+unknown section or a critical extension makes the KRL malformed
+(OpenSSH refuses to load it), and a signature section is flagged,
+never verified here. ``revocation_status`` is ``revoked``,
+``not_revoked_by_inventoried_krl`` (only the KRLs in this tree were
+checked -- absence from them is not proof a key is accepted
+anywhere), or ``not_checked`` when no KRL was inventoried.
+
 Honest scope: a verified signature proves the issuer key signed
 these exact bytes; it is NOT chain validation. Trust anchors,
 name constraints, policy and revocation
@@ -1017,6 +1033,8 @@ def _ssh_certificate_asset(cert_type: str, blob: bytes) -> dict | None:
         struct.pack(">I", len(field)) + field
         for field in [base_type.encode()] + raw_fields)
     asset["subject_key_fingerprint_sha256"] = _ssh_fingerprint(plain_blob)
+    asset["subject_key_fingerprint_sha1"] = hashlib.sha1(
+        plain_blob).hexdigest()
     # 0 = valid from the epoch, 2**64-1 = forever (ssh-keygen -V
     # always:forever); neither bound is an expiry claim.
     notes: list[str] = []
@@ -1082,9 +1100,344 @@ def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
     label, vulnerable = _SSH_TYPES[key_type]
     asset: dict = {"kind": "ssh-public-key", "algorithm": label,
                    "ssh_type": key_type, "quantum_vulnerable": vulnerable,
-                   "fingerprint_sha256": _ssh_fingerprint(blob)}
+                   "fingerprint_sha256": _ssh_fingerprint(blob),
+                   "fingerprint_sha1": hashlib.sha1(blob).hexdigest()}
     asset.update(info)
     return asset
+
+
+# --- OpenSSH key revocation lists (PROTOCOL.krl) ------------------------
+_KRL_MAGIC = b"SSHKRL\n\x00"
+# Bitmap expansion cap: a crafted bitmap must not make the inventory
+# enumerate unbounded serials. Matching uses the bitmap integer
+# directly, so the cap only limits the listed serials.
+_KRL_BITMAP_LIST_CAP = 4096
+
+
+def _krl_extension(body: bytes, notes: list[str], where: str) -> dict:
+    """(name, critical, contents) extension; critical = malformed.
+
+    OpenSSH refuses a KRL carrying a critical extension it does not
+    support, so the whole KRL is rejected, exactly as ``ssh-keygen
+    -Q`` refuses to load it. Non-critical extensions are recorded.
+    """
+    reader = _SshReader(body)
+    name = reader.read_string().decode("utf-8")
+    critical = reader.read_uint(1)
+    contents = reader.read_string()
+    if not reader.done():
+        raise ValueError("trailing bytes in KRL extension")
+    if critical:
+        raise ValueError(
+            f"unsupported critical KRL {where} extension {name!r}")
+    notes.append(f"non-critical KRL {where} extension {name!r} ignored")
+    return {"name": name, "critical": False,
+            "contents_bytes": len(contents)}
+
+
+def _krl_certificate_section(body: bytes, notes: list[str]) -> dict:
+    reader = _SshReader(body)
+    ca_blob = reader.read_string()
+    reader.read_string()  # reserved, currently ignored
+    section: dict = {"serials": [], "serial_ranges": [],
+                     "serial_bitmaps": [], "key_ids": [],
+                     "extensions": []}
+    if ca_blob:
+        ca_type, _info, _key = _ssh_plain_key(ca_blob)
+        section["ca_ssh_type"] = ca_type
+        section["ca_fingerprint_sha256"] = _ssh_fingerprint(ca_blob)
+    else:
+        # Empty CA: the section applies to all CAs (PROTOCOL.krl 2).
+        section["ca_fingerprint_sha256"] = None
+        section["applies_to_all_cas"] = True
+    subsections = 0
+    while not reader.done():
+        sub_type = reader.read_uint(1)
+        sub = reader.read_string()
+        subsections += 1
+        if sub_type == 0x20:  # serial list: uint64...
+            if not sub or len(sub) % 8:
+                raise ValueError("KRL serial list is not uint64s")
+            section["serials"].extend(
+                int.from_bytes(sub[i:i + 8], "big")
+                for i in range(0, len(sub), 8))
+        elif sub_type == 0x21:  # serial range: uint64 min, uint64 max
+            if len(sub) != 16:
+                raise ValueError("KRL serial range is not two uint64s")
+            low = int.from_bytes(sub[:8], "big")
+            high = int.from_bytes(sub[8:], "big")
+            if high < low:
+                raise ValueError("KRL serial range is inverted")
+            section["serial_ranges"].append([low, high])
+        elif sub_type == 0x22:  # bitmap: uint64 offset, mpint bitmap
+            sub_reader = _SshReader(sub)
+            offset = sub_reader.read_uint(8)
+            bitmap_field = sub_reader.read_string()
+            if not sub_reader.done():
+                raise ValueError("trailing bytes in KRL serial bitmap")
+            if bitmap_field and bitmap_field[0] & 0x80:
+                raise ValueError("KRL serial bitmap mpint is negative")
+            bitmap = int.from_bytes(bitmap_field, "big")
+            serials = []
+            value, index = bitmap, 0
+            while value and len(serials) < _KRL_BITMAP_LIST_CAP:
+                if value & 1:
+                    serials.append(offset + index)
+                value >>= 1
+                index += 1
+            entry = {"offset": offset, "serials": serials,
+                     "revoked_count": bin(bitmap).count("1")}
+            if entry["revoked_count"] > len(serials):
+                entry["serials_truncated"] = True
+            # Kept for exact matching beyond the listing cap; the
+            # underscore key is stripped before serialization by
+            # inventory() (see _public_krl) -- parse_krl callers get
+            # it so check_revocation can match any serial.
+            entry["_bitmap"] = bitmap
+            section["serial_bitmaps"].append(entry)
+        elif sub_type == 0x23:  # key IDs: string...
+            sub_reader = _SshReader(sub)
+            ids = []
+            while not sub_reader.done():
+                ids.append(sub_reader.read_string().decode("utf-8"))
+            if not ids:
+                raise ValueError("KRL key ID section is empty")
+            section["key_ids"].extend(ids)
+        elif sub_type == 0x39:  # certificate extension
+            section["extensions"].append(
+                _krl_extension(sub, notes, "certificate"))
+        else:
+            raise ValueError(
+                f"unsupported KRL certificate subsection {sub_type}")
+    if not subsections:
+        raise ValueError("KRL certificate section has no subsections")
+    section["serials"] = sorted(set(section["serials"]))
+    section["key_ids"] = sorted(set(section["key_ids"]))
+    return section
+
+
+def parse_krl(data: bytes) -> dict | None:
+    """Parse one OpenSSH KRL (PROTOCOL.krl); None if malformed.
+
+    Strict where OpenSSH is strict, as measured with ``ssh-keygen
+    -Q`` on crafted files: bad magic, format version other than 1,
+    truncated sections, unknown section/subsection types, critical
+    extensions, wrong-length fingerprint hashes, inverted serial
+    ranges and negative bitmap mpints are all malformed. An empty
+    explicit-key section is accepted (OpenSSH accepts it) and noted.
+    A signature section is recorded and flagged, never verified.
+    """
+    notes: list[str] = []
+    try:
+        if not data.startswith(_KRL_MAGIC):
+            return None
+        reader = _SshReader(data[len(_KRL_MAGIC):])
+        format_version = reader.read_uint(4)
+        if format_version != 1:
+            return None
+        krl_version = reader.read_uint(8)
+        generated = reader.read_uint(8)
+        flags = reader.read_uint(8)
+        reader.read_string()  # reserved, currently ignored
+        comment = reader.read_string().decode("utf-8", "replace")
+        asset: dict = {
+            "kind": "ssh-krl", "algorithm": "OpenSSH KRL",
+            # A KRL is not key material; no quantum claim either way.
+            "quantum_vulnerable": None,
+            "format_version": format_version,
+            "krl_version": krl_version,
+            "flags": flags,
+            "certificate_sections": [],
+            "explicit_key_fingerprints_sha256": [],
+            "explicit_key_fingerprints_sha1": [],
+            "fingerprint_sha1": [], "fingerprint_sha256": [],
+            "extensions": [], "signature_sections": 0,
+        }
+        if generated:
+            asset["generated_date"] = datetime.fromtimestamp(
+                generated, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if comment:
+            asset["comment"] = comment
+        if flags:
+            notes.append("non-zero KRL flags (none are defined)")
+        seen_signature = False
+        while not reader.done():
+            section_type = reader.read_uint(1)
+            if section_type == 4:  # signature: string key, string sig
+                key_blob = reader.read_string()
+                reader.read_string()  # signature, never verified here
+                asset["signature_sections"] += 1
+                seen_signature = True
+                try:
+                    sig_type, _i, _k = _ssh_plain_key(key_blob)
+                    asset.setdefault(
+                        "signature_key_fingerprints_sha256", []).append(
+                            _ssh_fingerprint(key_blob))
+                    notes.append(
+                        f"KRL signature section ({sig_type}) present, "
+                        "not verified here; PROTOCOL.krl says OpenSSH "
+                        ">= 9.4 refuses signed KRLs")
+                except (ValueError, UnicodeDecodeError):
+                    notes.append("KRL signature section with "
+                                 "unparseable key, not verified")
+                continue
+            if seen_signature:
+                return None  # signature sections must come last
+            body = reader.read_string()
+            if section_type == 1:
+                asset["certificate_sections"].append(
+                    _krl_certificate_section(body, notes))
+            elif section_type == 2:  # explicit keys: string blob...
+                sub = _SshReader(body)
+                count = 0
+                while not sub.done():
+                    blob = sub.read_string()
+                    _ssh_plain_key(blob)  # raw key, not a certificate
+                    asset["explicit_key_fingerprints_sha256"].append(
+                        _ssh_fingerprint(blob))
+                    asset["explicit_key_fingerprints_sha1"].append(
+                        hashlib.sha1(blob).hexdigest())
+                    count += 1
+                if not count:
+                    notes.append("empty explicit-key section "
+                                 "(accepted by OpenSSH, revokes "
+                                 "nothing)")
+            elif section_type in (3, 5):  # SHA1 / SHA256 fingerprints
+                digest_len = 20 if section_type == 3 else 32
+                field = ("fingerprint_sha1" if section_type == 3
+                         else "fingerprint_sha256")
+                sub = _SshReader(body)
+                hashes = []
+                while not sub.done():
+                    digest = sub.read_string()
+                    if len(digest) != digest_len:
+                        raise ValueError(
+                            "KRL fingerprint hash has wrong length")
+                    hashes.append(digest.hex())
+                if hashes != sorted(hashes):
+                    notes.append(f"KRL {field} hashes not in numeric "
+                                 "order (PROTOCOL.krl requires it)")
+                asset[field].extend(hashes)
+            elif section_type == 255:
+                asset["extensions"].append(
+                    _krl_extension(body, notes, "top-level"))
+            else:
+                return None  # unknown section: OpenSSH refuses it
+    except (ValueError, UnicodeDecodeError, OverflowError):
+        return None  # malformed KRL: not an asset, never guessed
+    for field in ("explicit_key_fingerprints_sha256",
+                  "explicit_key_fingerprints_sha1",
+                  "fingerprint_sha1", "fingerprint_sha256"):
+        asset[field] = sorted(set(asset[field]))
+    asset["revoked_explicit_keys"] = len(
+        asset["explicit_key_fingerprints_sha256"])
+    asset["revoked_fingerprints"] = (
+        len(asset["fingerprint_sha1"]) + len(asset["fingerprint_sha256"]))
+    asset["revoked_certificate_serials"] = sum(
+        len(s["serials"])
+        + sum(high - low + 1 for low, high in s["serial_ranges"])
+        + sum(b["revoked_count"] for b in s["serial_bitmaps"])
+        for s in asset["certificate_sections"])
+    asset["revoked_certificate_key_ids"] = sum(
+        len(s["key_ids"]) for s in asset["certificate_sections"])
+    if notes:
+        asset["krl_notes"] = notes
+    return asset
+
+
+def _public_krl(asset: dict) -> dict:
+    """Copy of a KRL asset without internal matching state."""
+    public = dict(asset)
+    sections = []
+    for section in asset.get("certificate_sections", []):
+        copied = dict(section)
+        copied["serial_bitmaps"] = [
+            {k: v for k, v in entry.items() if not k.startswith("_")}
+            for entry in section["serial_bitmaps"]]
+        sections.append(copied)
+    public["certificate_sections"] = sections
+    return public
+
+
+def check_revocation(assets: list[dict]) -> list[dict]:
+    """Annotate SSH keys/certificates against inventoried KRLs.
+
+    Mirrors ``ssh-keygen -Q`` as measured on OpenSSH 9.6: explicit-key
+    and fingerprint sections match a plain key and a certificate's
+    subject key; certificate sections match by CA fingerprint (empty
+    CA = all CAs) plus serial or key ID. With no KRL in the
+    inventory every SSH asset is ``not_checked``; otherwise
+    ``revoked`` (with ``revocation_reasons`` / ``revoked_by``) or
+    ``not_revoked_by_inventoried_krl`` -- only these KRLs were
+    checked, which proves nothing about any other revocation list.
+    """
+    krls = [a for a in assets if a.get("kind") == "ssh-krl"]
+    for asset in assets:
+        kind = asset.get("kind")
+        if kind not in ("ssh-public-key", "ssh-certificate"):
+            continue
+        if not krls:
+            asset["revocation_status"] = "not_checked"
+            continue
+        if kind == "ssh-public-key":
+            fp256 = asset.get("fingerprint_sha256")
+            fp1 = asset.get("fingerprint_sha1")
+        else:
+            fp256 = asset.get("subject_key_fingerprint_sha256")
+            fp1 = asset.get("subject_key_fingerprint_sha1")
+        # SHA256 fingerprint string -> hex digest for section matching.
+        hex256 = None
+        if fp256 and fp256.startswith("SHA256:"):
+            try:
+                hex256 = base64.b64decode(
+                    fp256[7:] + "=" * (-len(fp256[7:]) % 4)).hex()
+            except (binascii.Error, ValueError):
+                hex256 = None
+        reasons: list[str] = []
+        revoked_by: list[str] = []
+        for krl in krls:
+            hits = []
+            if fp256 in krl["explicit_key_fingerprints_sha256"]:
+                hits.append("explicit_key")
+            if fp1 and fp1 in krl["fingerprint_sha1"]:
+                hits.append("fingerprint_sha1")
+            if hex256 and hex256 in krl["fingerprint_sha256"]:
+                hits.append("fingerprint_sha256")
+            if kind == "ssh-certificate":
+                for section in krl["certificate_sections"]:
+                    if not section.get("applies_to_all_cas") and \
+                            section.get("ca_fingerprint_sha256") != \
+                            asset.get("ca_fingerprint_sha256"):
+                        continue
+                    serial = asset.get("serial")
+                    if serial in section["serials"]:
+                        hits.append("certificate_serial")
+                    if any(low <= serial <= high for low, high
+                           in section["serial_ranges"]):
+                        hits.append("certificate_serial_range")
+                    for entry in section["serial_bitmaps"]:
+                        bitmap = entry.get("_bitmap")
+                        if bitmap is None:
+                            matched = serial in entry["serials"]
+                        else:
+                            shift = serial - entry["offset"]
+                            matched = shift >= 0 and \
+                                bool(bitmap >> shift & 1)
+                        if matched:
+                            hits.append("certificate_serial_bitmap")
+                    if asset.get("key_id") in section["key_ids"]:
+                        hits.append("certificate_key_id")
+            if hits:
+                reasons.extend(hits)
+                revoked_by.append(krl.get("file", ""))
+        if reasons:
+            asset["revocation_status"] = "revoked"
+            asset["revocation_reasons"] = sorted(set(reasons))
+            asset["revoked_by"] = sorted(set(revoked_by))
+        else:
+            asset["revocation_status"] = \
+                "not_revoked_by_inventoried_krl"
+    return assets
 
 
 # --- certificate signature verification (pure Python, stdlib only) -----
@@ -1905,6 +2258,13 @@ def inventory(root: str | Path, now=None,
         except OSError:
             continue
         source = str(path.relative_to(root)) if root.is_dir() else path.name
+        if raw.startswith(_KRL_MAGIC):
+            files_scanned += 1
+            krl = parse_krl(raw)
+            if krl:
+                krl["file"] = source
+                assets.append(krl)
+            continue
         if b"\x00" in raw[:4096]:
             if path.suffix.lower() not in _DER_SUFFIXES:
                 continue  # binary, and not a DER-named file: out of scope
@@ -1923,6 +2283,11 @@ def inventory(root: str | Path, now=None,
         assets.extend(found)
         private_skipped += skipped
     link_chains(assets)
+    check_revocation(assets)
+    # Strip internal bitmap integers from the serialized report;
+    # matching above already used them exactly.
+    assets = [_public_krl(a) if a.get("kind") == "ssh-krl" else a
+              for a in assets]
     vulnerable = sum(1 for a in assets if a["quantum_vulnerable"] is True)
     pqc = sum(1 for a in assets if a["quantum_vulnerable"] is False)
     unknown = sum(1 for a in assets if a["quantum_vulnerable"] is None)
@@ -2021,7 +2386,20 @@ def inventory(root: str | Path, now=None,
                         and a.get("signature_status") == "invalid"),
                     "ssh_certificates_unknown_critical_options": sum(
                         1 for a in assets
-                        if a.get("unknown_critical_options"))},
+                        if a.get("unknown_critical_options")),
+                    "ssh_krls": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-krl"),
+                    "ssh_assets_revoked": sum(
+                        1 for a in assets
+                        if a.get("revocation_status") == "revoked"),
+                    "ssh_assets_not_revoked_by_inventoried_krl": sum(
+                        1 for a in assets
+                        if a.get("revocation_status") ==
+                        "not_revoked_by_inventoried_krl"),
+                    "ssh_assets_revocation_not_checked": sum(
+                        1 for a in assets
+                        if a.get("revocation_status") == "not_checked")},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -2040,6 +2418,11 @@ def inventory(root: str | Path, now=None,
                   "validity, critical options and CA signature status; "
                   "a verified SSH CA signature is internal "
                   "consistency, not CA trust. "
+                  "OpenSSH KRLs in the tree are parsed and SSH "
+                  "keys/certificates cross-checked against them "
+                  "(revocation_status); not_revoked_by_inventoried_krl "
+                  "means only these KRLs were checked, and a KRL "
+                  "signature section is flagged, never verified. "
                   "Private-key blocks are counted, never parsed.",
     }
 
@@ -2080,9 +2463,10 @@ def main(argv: list[str] | None = None) -> int:
               "not-CA" if asset.get("is_ca") is False else
               asset.get("basic_constraints_status", ""))
         constraint = asset.get("issuer_constraint_status", "")
+        revocation = asset.get("revocation_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
               f"{validity:14} {chain:12} {signature:18} {ca:9} "
-              f"{constraint:12} {asset['file']}")
+              f"{constraint:12} {revocation:34} {asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 
