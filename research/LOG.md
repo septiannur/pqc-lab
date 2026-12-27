@@ -3,6 +3,41 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-27 — Iteration 31: certificate chain linkage (backlog #34)
+- Hypothesis: matching each certificate's issuer to inventoried
+  subjects, disambiguated by authority/subject key identifiers,
+  reconstructs the chain structure actually present in a tree (and
+  exposes orphan leaves whose issuer is absent) without claiming
+  chain validation.
+- Metric: exact linkage/depth on a generated root+intermediate+leaf+
+  orphan set vs `openssl verify` structure; fingerprints and AKI=SKI
+  equal openssl's; same-name issuers ambiguous without AKI and
+  resolved with it; rekeyed issuer (name present, AKI unmatched)
+  orphan with note; cycles get no depth; full suite passes.
+- Evaluation: 2026-12-27, same run.
+- Result: PASS — suite 87/87 (was 84). Certificates gain
+  `fingerprint_sha256`, `subject_key_identifier`,
+  `authority_key_identifier`; `link_chains` annotates `chain_status`
+  (`self_issued`/`linked`/`orphan`/`ambiguous`/`unknown`),
+  `issuer_fingerprint_sha256`, `chain_depth` (hops to a self-issued
+  cert, absent for orphan/ambiguous/cycle), summary counts, CLI
+  column. Duplicate copies (PEM+DER) are one identity. Real-asset run
+  (`research/2026-12-27-cert-chain-real.json`, throwaway openssl CA
+  tree, keys deleted): root self_issued depth 0 (x2 copies),
+  intermediate linked 1, leaf linked 2, orphan orphan — matching
+  `openssl verify` (leaf OK, orphan error 20 unable to get local
+  issuer), fingerprints exact vs `openssl x509 -fingerprint -sha256`.
+  Falsification found a real bug: `_der_asset` stripped whitespace,
+  truncating DER whose last signature byte is a whitespace value;
+  fixed to try exact bytes first, regression-tested. Honest limits:
+  linkage is name/key-identifier matching, no signature is verified,
+  so the label is `self_issued`, never "self-signed" (backlog #35);
+  a forged cert naming a present issuer would link — that is exactly
+  why no validation claim is made.
+- Publish state: iterations 29+30 published to main earlier this run
+  (5 commits, markers verified on main; the pending-publish note is
+  deleted). Iteration 31 publish follows in the same run.
+
 ## 2026-12-27 — Iteration 30: expiry evaluation + SAN dNSNames (backlog #33)
 - Hypothesis: extracted validity bounds only help migration planning
   if the inventory evaluates them (expired / expiring-within-N-days /
@@ -26,11 +61,9 @@ finding, implication for this repo.
   not_yet_valid at 2020, expiring (9 days) at 2026-12-27, expired
   at 2030. Honest limits: expiry is a clock comparison, not chain/
   revocation validation; presence != in use.
-- Publish state: iterations 29+30 are verified locally but NOT yet
-  on GitHub — the browser upload route refused again this run
-  (third refusal; no files changed on main, still iteration 28).
-  Next run retries the combined 10-file browser publish first
-  (see goal hidden_files pending-publish note); GitHub writes stay
+- Publish state: iterations 29+30 were verified locally first and
+  published to main on 2026-12-27 (see iteration 31 entry) after
+  three earlier browser-upload refusals; GitHub writes stay
   browser-only per owner instruction, never the connector.
 
 ## 2026-12-27 — Iteration 29: cert names/validity + DER-binary (backlog #32)
