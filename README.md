@@ -188,8 +188,16 @@ for self-issued, orphan, ambiguous or invalid-signature cases) and
 `path_len_exceeded` against the deepest inventoried intermediate
 chain, subject algorithm + signature algorithm),
 SubjectPublicKeyInfo PEM blocks, DER-binary `.der`/`.cer`/`.crt`
-files (one whole-file SEQUENCE only), and OpenSSH public-key lines
-(`authorized_keys`, `*.pub`) are classified by OID / key type as
+files (one whole-file SEQUENCE only), OpenSSH public-key lines
+(`authorized_keys`, `*.pub`) and OpenSSH certificates
+(`*-cert-v01@openssh.com`, incl. `@cert-authority` known_hosts lines:
+user/host type, serial, key ID, principals, validity window,
+critical options/extensions -- unknown critical options flagged,
+since OpenSSH rejects those certificates -- CA fingerprint, and
+signature verification against the embedded CA key for
+RSA/ECDSA/Ed25519/DSA CAs; a post-quantum subject key certified by a
+classical CA still counts quantum-vulnerable) are classified by
+OID / key type as
 quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
 X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA by their
 NIST CSOR OIDs, XMSS), or unknown (never guessed). Private-key blocks
@@ -217,7 +225,12 @@ flags on a 14-certificate OpenSSL set against `openssl verify`
 (leaf/sub-CA OK, deepleaf path-length error 25 at two depths,
 leaf-issuer errors 79+32, keyUsage-without-keyCertSign error 32,
 v1 issuer unknown rather than assumed CA;
-`research/2026-12-28-ca-constraints-real.json`, CBOM schema-valid).
+`research/2026-12-28-ca-constraints-real.json`, CBOM schema-valid);
+iteration 34 matched OpenSSH certificate fields against
+`ssh-keygen -L` on four real certificates (user/host, critical
+options, expired, valid-forever; Ed25519/ECDSA/RSA CA signatures
+verified, tampered principal invalid;
+`research/2026-12-28-ssh-certificates-real.json`, CBOM schema-valid).
 PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
