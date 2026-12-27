@@ -170,19 +170,26 @@ Stdlib-only DER/SSH parsing: X.509 certificates (subject/issuer names,
 validity bounds + expiry status vs an injectable clock
 `--now`/`--expiring-within-days`, dNSName subjectAltNames, SHA-256
 fingerprint, subject/authority key identifiers, issuer linkage within
-the inventory (self-issued / linked / orphan / ambiguous, chain depth;
-name+key-identifier matching only — self-issued is not
-signature-verified self-signed), subject algorithm + signature
-algorithm),
+the inventory (self-signed / self-issued / linked / orphan / ambiguous,
+chain depth), signature verification against the issuer key in pure
+Python (RSA PKCS#1 v1.5 + RSA-PSS, ECDSA P-256/P-384/P-521/secp256k1,
+Ed25519, DSA — `signature_status` verified / invalid /
+unverifiable_here / not_checked; Ed448 and ML-DSA/SLH-DSA signatures
+are unverifiable here, never guessed; a self-issued certificate is
+only called self-signed when its signature verifies, and an ambiguous
+issuer name is resolved only when exactly one candidate key verifies),
+subject algorithm + signature algorithm),
 SubjectPublicKeyInfo PEM blocks, DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), and OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) are classified by OID / key type as
 quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
 X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA by their
 NIST CSOR OIDs, XMSS), or unknown (never guessed). Private-key blocks
-are counted and skipped without parsing. No chain validation or
+are counted and skipped without parsing. A verified signature is not
+chain validation: no trust anchor, basicConstraints, policy or
 revocation check, and presence in a tree does not prove
-a key is in use. Iteration 27 validated it against real OpenSSL 3.0 /
+a key is in use. The pure-Python verifier is inventory/measurement
+only, not constant-time. Iteration 27 validated it against real OpenSSL 3.0 /
 ssh-keygen output (9/9 assets, sizes exact;
 `research/2026-12-26-key-inventory-real.json`); iteration 29 matched
 names/validity against `openssl x509` on a CA-signed leaf in PEM and
@@ -192,7 +199,12 @@ expired at injected clocks) against `openssl x509`
 (`research/2026-12-27-cert-expiry-san-real.json`); iteration 31
 matched chain linkage (root self-issued depth 0, intermediate 1, leaf
 2, orphan) and fingerprints/AKI=SKI against `openssl verify` structure
-(`research/2026-12-27-cert-chain-real.json`). PQC-OID
+(`research/2026-12-27-cert-chain-real.json`); iteration 32 verified
+signatures on a 16-certificate OpenSSL set (11 verified across
+RSA/PSS/ECDSA/Ed25519/DSA, forged + TBS/signature-tampered leaves
+invalid, Ed448 + explicit-parameter EC unverifiable here;
+`research/2026-12-27-cert-signature-real.json`, CBOM schema-valid).
+PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
 
