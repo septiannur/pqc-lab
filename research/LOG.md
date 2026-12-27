@@ -3,6 +3,51 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-27 — Iteration 32: certificate signature verification (backlog #35)
+- Hypothesis: pure-Python stdlib verification over the exact
+  TBSCertificate DER (RSA PKCS#1 v1.5 + RSA-PSS, ECDSA
+  P-256/P-384/P-521/secp256k1, Ed25519, DSA) upgrades `self_issued`
+  to verified `self_signed` and `linked` to signature-checked, and
+  exposes forged/tampered certificates that name linkage alone links.
+- Metric: real OpenSSL CA set verifies matching `openssl verify`;
+  tampered TBS/signature and a forged same-name issuer are rejected;
+  ambiguous issuer resolved only if exactly one candidate verifies;
+  Ed448/ML-DSA/explicit-parameter EC reported `unverifiable_here`;
+  full suite passes.
+- Evaluation: 2026-12-27, same run (deep mode).
+- Result: PASS — suite 93/93 (was 87). `key_inventory` gains
+  `verify_certificate_signature` / `verify_signatures` (run inside
+  `link_chains`); every certificate gains `signature_status`
+  (`verified`/`invalid`/`unverifiable_here`/`not_checked`) +
+  `signature_note`, summary counts, CLI column, CBOM properties.
+  Raw TBS/signature/SPKI DER is kept as dict attributes, never
+  serialized (copied assets honestly report unverifiable). Checks
+  include inner-vs-outer signature OID equality, BIT STRING unused
+  bits, parameter rules (ECDSA/Ed25519/DSA params absent, RSA NULL,
+  PSS hash/MGF1/salt/trailer parsed), issuer key-type match, EC
+  point-on-curve (uncompressed + compressed), Ed25519 small-order
+  rejection, DSA/ECDSA r/s ranges. Real-asset run
+  (`research/2026-12-27-cert-signature-real.json`, 16 throwaway
+  OpenSSL 3.0 certs, keys deleted): 11 verified (RSA root +
+  RSA-SHA512, EC P-384 intermediate, Ed25519 leaf, RSA-PSS leaf,
+  DSA/Ed25519/P-256/P-521/secp256k1 self-signed), 3 invalid (forged
+  leaf naming the intermediate but signed by a same-name attacker
+  CA, TBS-tampered leaf, signature-tampered leaf — all three still
+  name-linked, exactly the gap this closes; `openssl verify` rejects
+  the same three), 2 unverifiable (Ed448, explicit-parameter EC).
+  With the attacker CA also inventoried, the forged leaf's ambiguous
+  issuer resolves to the attacker by signature. CBOM of the set is
+  VALID against the pinned official CycloneDX 1.6 schema. Real
+  OpenSSL certs are embedded as test fixtures (no private keys).
+  Honest limits: affine pure-Python arithmetic is not constant-time
+  (inventory/measurement only, not a production verifier); a
+  verified signature is not chain validation — no trust anchor,
+  basicConstraints/keyUsage (backlog #36), policy or revocation
+  check; Ed448/ML-DSA/SLH-DSA signatures unverifiable here until a
+  vetted backend is wired in.
+- Publish state: iteration 31 verified on main (159e880) at run
+  start; iteration 32 publish follows in the same run.
+
 ## 2026-12-27 — Iteration 31: certificate chain linkage (backlog #34)
 - Hypothesis: matching each certificate's issuer to inventoried
   subjects, disambiguated by authority/subject key identifiers,
