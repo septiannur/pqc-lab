@@ -3,6 +3,56 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-28 — Iteration 34: OpenSSH certificate inventory (backlog #37)
+- Hypothesis: strict PROTOCOL.certkeys parsing (user/host type, serial,
+  key ID, principals, validity window, critical options/extensions,
+  embedded CA key) plus pure-Python verification of the CA signature
+  makes SSH certificates first-class inventory assets instead of
+  invisible lines, and flags expired, tampered and
+  unknown-critical-option certificates that a plain key scan misses.
+- Metric: every field matches `ssh-keygen -L` on generated user/host
+  certificates (incl. critical options and always:forever); expired /
+  expiring flagged against an injectable clock; tampered principal
+  fails signature verification; malformed/truncated blobs and invalid
+  cert types rejected; unknown critical options flagged (OpenSSH
+  rejects such certificates); a post-quantum subject key certified by
+  a classical CA still counts quantum-vulnerable; CBOM validates
+  against the pinned official schema; full suite passes.
+- Evaluation: 2026-12-28, same run (deep mode).
+- Result: PASS — suite 102/102 (was 96). `key_inventory` parses all
+  nine `*-cert-v01@openssh.com` types (RSA, DSA, ECDSA P-256/384/521,
+  Ed25519, security-key variants, XMSS), including `@cert-authority`
+  known_hosts and `cert-authority,...` authorized_keys prefix lines.
+  Subject key fields are validated (ECDSA curve-name match and point
+  on curve, Ed25519 32 bytes, positive mpints); the reserved field
+  must be empty and the blob must be consumed exactly. Validity bounds
+  0 / 2**64-1 are always/forever and carry no expiry flag; empty
+  principals, empty validity windows, unsorted/duplicate options and
+  malformed critical-option values are noted, never silently accepted.
+  CA signature verification covers RSA (ssh-rsa SHA-1, rsa-sha2-256,
+  rsa-sha2-512), ECDSA, Ed25519 and DSA CAs; security-key/XMSS CA
+  signatures are `unverifiable_here`. Quantum vulnerability combines
+  subject and CA: either classical means vulnerable. Plain SSH keys
+  now also carry their `SHA256:` fingerprint. Real-asset run
+  (`research/2026-12-28-ssh-certificates-real.json`, 4 throwaway
+  ssh-keygen certificates + 6 public keys, private keys deleted):
+  fields, subject/CA fingerprints and validity match `ssh-keygen -L`
+  exactly (user alice/bob valid, RSA host forever, force-command +
+  source-address critical options expiring in 3 days, ECDSA user
+  expired), all 4 CA signatures verified across Ed25519, ECDSA P-384
+  and RSA-SHA2-512 CAs. CBOM emits OpenSSH `certificate` components
+  and is VALID against the pinned official CycloneDX 1.6 schema; the
+  signature-algorithm component's quantum level is now derived from
+  the signature algorithm itself, not the subject key (an ML-DSA
+  subject with a sha256WithRSAEncryption issuer signature carries
+  level 0 on the signature component). Honest limits: a verified SSH
+  CA signature is internal consistency only -- anyone can mint a CA --
+  so no CA-trust claim; which `cert-authority` lines would accept a
+  certificate and KRL revocation checks remain (backlog #38/#39);
+  authorized_keys option prefixes containing spaces are not parsed.
+- Publish state: iteration 33 verified on main (ee3bf4b) at run
+  start; iteration 34 publish follows in the same run.
+
 ## 2026-12-28 — Iteration 33: CA constraints (backlog #36)
 - Hypothesis: basicConstraints/keyUsage extraction with
   present/absent/malformed honesty, assessed only on a distinct
