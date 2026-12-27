@@ -115,6 +115,25 @@ def _algorithm_component(algorithm: str, vulnerable) -> dict:
     }
 
 
+def _signature_vulnerable(name: str, asset: dict):
+    """Quantum vulnerability of a certificate signature algorithm.
+
+    Derived from the signature algorithm itself, never the subject
+    key: an ML-DSA subject certified with sha256WithRSAEncryption is
+    still exposed through the issuer signature. Unknown names carry
+    no claim.
+    """
+    if asset.get("ca_quantum_vulnerable") is not None:
+        return asset["ca_quantum_vulnerable"]
+    lowered = name.lower()
+    if lowered.startswith(("ml-dsa", "slh-dsa")) or "xmss" in lowered:
+        return False
+    if any(token in lowered for token in (
+            "rsa", "ecdsa", "ed25519", "ed448", "dsa")):
+        return True
+    return None
+
+
 def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[dict]:
     """Certificate/key components + any algorithm components not present.
 
@@ -142,7 +161,11 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
              "value": {True: "true", False: "false", None: "unknown"}[vulnerable]},
             {"name": "pqc-lab:file", "value": str(asset.get("file", ""))},
         ]
-        for field in ("oid", "ssh_type", "curve", "key_bits",
+        for field in ("oid", "ssh_type", "subject_ssh_type", "cert_type",
+                      "key_id", "serial", "ca_algorithm", "ca_ssh_type",
+                      "ca_fingerprint_sha256",
+                      "subject_key_fingerprint_sha256", "validity_status",
+                      "curve", "key_bits",
                       "public_key_bytes", "signature_algorithm",
                       "signature_oid", "subject", "issuer",
                       "not_valid_before", "not_valid_after",
@@ -161,12 +184,14 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                                    if isinstance(value, bool)
                                    else str(value)})
         for field in ("key_usage", "issuer_constraint_issues",
-                      "constraint_notes"):
+                      "constraint_notes", "principals", "critical_options",
+                      "extensions", "unknown_critical_options",
+                      "certificate_notes"):
             if asset.get(field):
                 properties.append({
                     "name": f"pqc-lab:{field.replace('_', '-')}",
                     "value": ",".join(str(v) for v in asset[field])})
-        if kind == "certificate":
+        if kind in ("certificate", "ssh-certificate"):
             # The subject key is its own related-crypto-material
             # component so subjectPublicKeyRef points at key material,
             # not at the algorithm component.
@@ -185,8 +210,10 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                     {"location": str(asset.get("file", ""))}]},
                 "properties": properties,
             })
-            cert_props: dict = {"certificateFormat": "X.509",
-                                "subjectPublicKeyRef": key_ref}
+            cert_props: dict = {
+                "certificateFormat":
+                    "OpenSSH" if kind == "ssh-certificate" else "X.509",
+                "subjectPublicKeyRef": key_ref}
             for asset_field, prop in (
                     ("subject", "subjectName"), ("issuer", "issuerName"),
                     ("not_valid_before", "notValidBefore"),
@@ -199,7 +226,8 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
             if asset.get("signature_algorithm"):
                 cert_props["signatureAlgorithmRef"] = algorithm_ref(
                     asset["signature_algorithm"],
-                    True if vulnerable is True else None)
+                    _signature_vulnerable(asset["signature_algorithm"],
+                                          asset))
             components.append({
                 "type": "cryptographic-asset",
                 "bom-ref": f"crypto/certificate/{i}-{_slug(algorithm)}",

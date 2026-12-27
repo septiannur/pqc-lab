@@ -51,6 +51,19 @@ certificates below it (``path_len_exceeded``); the deepest
 certificate itself is a target and does not count, matching
 ``openssl verify``.
 
+OpenSSH certificates (``*-cert-v01@openssh.com``) are parsed per
+PROTOCOL.certkeys: user/host type, serial, key ID, principals,
+validity window (0 / 2**64-1 bounds are always/forever and carry no
+expiry flag), critical options and extensions (unknown critical
+options are flagged -- OpenSSH rejects such certificates), the
+embedded CA key and its fingerprint, and the CA signature, verified
+in pure Python for RSA (ssh-rsa / rsa-sha2-256/512), ECDSA, Ed25519
+and DSA CAs; security-key and XMSS CA signatures are
+``unverifiable_here``. The asset is quantum-vulnerable when either
+the subject key or the CA key is classical. A verified SSH
+certificate signature proves only internal consistency -- anyone can
+mint a CA -- never that the CA is trusted.
+
 Honest scope: a verified signature proves the issuer key signed
 these exact bytes; it is NOT chain validation. Trust anchors,
 name constraints, policy and revocation
@@ -146,9 +159,28 @@ _SSH_TYPES: dict[str, tuple[str, bool]] = {
 
 _PEM_RE = re.compile(
     r"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
+
+# OpenSSH certificate type -> subject key type (PROTOCOL.certkeys).
+_SSH_CERT_TYPES: dict[str, str] = {
+    "ssh-rsa-cert-v01@openssh.com": "ssh-rsa",
+    "ssh-dss-cert-v01@openssh.com": "ssh-dss",
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com": "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com": "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com": "ecdsa-sha2-nistp521",
+    "ssh-ed25519-cert-v01@openssh.com": "ssh-ed25519",
+    "sk-ssh-ed25519-cert-v01@openssh.com": "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com":
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-xmss-cert-v01@openssh.com": "ssh-xmss@openssh.com",
+}
 _SSH_RE = re.compile(
-    r"^(?:\S+\s+)?(ssh-rsa|ssh-dss|ssh-ed25519|ssh-xmss@openssh\.com|"
-    r"ecdsa-sha2-nistp(?:256|384|521)|sk-[\w.@-]+)\s+([A-Za-z0-9+/=]{20,})",
+    r"^(?:@cert-authority\s+\S+\s+|\S+\s+)?"
+    r"(ssh-rsa|ssh-dss|ssh-ed25519|ssh-xmss@openssh\.com|"
+    r"ecdsa-sha2-nistp(?:256|384|521)|sk-[\w.@-]+|"
+    r"(?:ssh-rsa|ssh-dss|ssh-ed25519|ssh-xmss|"
+    r"ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519|"
+    r"sk-ecdsa-sha2-nistp256)-cert-v01@openssh\.com)"
+    r"\s+([A-Za-z0-9+/=]{20,})",
     re.M)
 
 
@@ -713,32 +745,345 @@ def _certificate_asset(der: bytes) -> dict:
     return asset
 
 
+def _ssh_fingerprint(blob: bytes) -> str:
+    """OpenSSH SHA256 fingerprint format, as printed by ssh-keygen."""
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode()
+    return "SHA256:" + digest.rstrip("=")
+
+
+class _SshReader:
+    """Strict reader for SSH wire format (RFC 4251 section 5)."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.offset = 0
+
+    def read_string(self) -> bytes:
+        if self.offset + 4 > len(self.data):
+            raise ValueError("truncated SSH string length")
+        (length,) = struct.unpack(
+            ">I", self.data[self.offset:self.offset + 4])
+        self.offset += 4
+        if self.offset + length > len(self.data):
+            raise ValueError("truncated SSH string")
+        field = self.data[self.offset:self.offset + length]
+        self.offset += length
+        return field
+
+    def read_uint(self, size: int) -> int:
+        if self.offset + size > len(self.data):
+            raise ValueError("truncated SSH integer")
+        value = int.from_bytes(
+            self.data[self.offset:self.offset + size], "big")
+        self.offset += size
+        return value
+
+    def done(self) -> bool:
+        return self.offset == len(self.data)
+
+
+def _ssh_mpint(field: bytes) -> int:
+    """Positive SSH mpint value; negative/empty encodings rejected."""
+    if not field or field[0] & 0x80:
+        raise ValueError("SSH mpint is not positive")
+    value = int.from_bytes(field, "big")
+    if value == 0:
+        raise ValueError("SSH mpint is zero")
+    return value
+
+
+# SSH curve name -> (curve OID, point coordinate bytes)
+_SSH_CURVES = {
+    "nistp256": ("1.2.840.10045.3.1.7", 32),
+    "nistp384": ("1.3.132.0.34", 48),
+    "nistp521": ("1.3.132.0.35", 66),
+}
+
+
+def _ssh_key_fields(reader: _SshReader, key_type: str):
+    """Parse subject/CA key fields after the type string.
+
+    Returns (info, key_tuple, raw_fields): info for the asset dict,
+    key_tuple for signature verification where stdlib allows it
+    (``None`` for security-key/XMSS keys), and the raw field bytes so
+    a plain public-key blob can be reconstructed for fingerprinting.
+    Raises ValueError on any malformed field.
+    """
+    raw: list[bytes] = []
+
+    def take() -> bytes:
+        field = reader.read_string()
+        raw.append(field)
+        return field
+
+    if key_type == "ssh-rsa":  # mpint e, mpint n
+        e, n = _ssh_mpint(take()), _ssh_mpint(take())
+        return {"key_bits": n.bit_length()}, ("rsa", (n, e)), raw
+    if key_type == "ssh-dss":  # mpint p, q, g, y
+        p_, q, g, y = (_ssh_mpint(take()) for _ in range(4))
+        return {"key_bits": p_.bit_length()}, ("dsa", (p_, q, g, y)), raw
+    if key_type.startswith("ecdsa-sha2-") or \
+            key_type.startswith("sk-ecdsa-sha2-"):
+        curve = take().decode("ascii")
+        expected = key_type.split("nistp")[1].split("-")[0].split("@")[0]
+        if curve != "nistp" + expected or curve not in _SSH_CURVES:
+            raise ValueError("ECDSA curve does not match key type")
+        point = take()
+        oid, coord = _SSH_CURVES[curve]
+        if len(point) != 2 * coord + 1 or point[0] != 0x04:
+            raise ValueError("ECDSA point is not uncompressed form")
+        x = int.from_bytes(point[1:1 + coord], "big")
+        y = int.from_bytes(point[1 + coord:], "big")
+        p_, a, b, _gx, _gy, _n = _CURVE_PARAMS[oid]
+        if not (0 <= x < p_ and 0 <= y < p_
+                and (y * y - x * x * x - a * x - b) % p_ == 0):
+            raise ValueError("ECDSA point is not on the curve")
+        info = {"curve": curve, "key_bits": int(expected)}
+        if key_type.startswith("sk-"):
+            info["application"] = take().decode("utf-8", "replace")
+            return info, None, raw
+        return info, ("ec", (oid, x, y)), raw
+    if key_type in ("ssh-ed25519", "sk-ssh-ed25519@openssh.com"):
+        public_key = take()
+        if len(public_key) != 32:
+            raise ValueError("Ed25519 public key is not 32 bytes")
+        info = {"key_bits": 256}
+        if key_type.startswith("sk-"):
+            info["application"] = take().decode("utf-8", "replace")
+            return info, None, raw
+        return info, ("ed25519", public_key), raw
+    if key_type == "ssh-xmss@openssh.com":
+        public_key = take()
+        if not public_key:
+            raise ValueError("XMSS public key is empty")
+        return {"public_key_bytes": len(public_key)}, None, raw
+    raise ValueError(f"unknown SSH key type {key_type!r}")
+
+
+def _ssh_plain_key(blob: bytes):
+    """(key_type, info, key_tuple) for a plain public-key blob."""
+    reader = _SshReader(blob)
+    key_type = reader.read_string().decode("ascii")
+    if key_type not in _SSH_TYPES:
+        raise ValueError("not a plain SSH public key")
+    info, key, _raw = _ssh_key_fields(reader, key_type)
+    if not reader.done():
+        raise ValueError("trailing bytes in SSH public key")
+    return key_type, info, key
+
+
+_KNOWN_CRITICAL_OPTIONS = {"force-command", "source-address"}
+
+
+def _ssh_options(field: bytes) -> list[tuple[str, bytes]]:
+    """Option sequence: repeated (string name, string value)."""
+    reader = _SshReader(field)
+    options = []
+    while not reader.done():
+        name = reader.read_string().decode("utf-8")
+        options.append((name, reader.read_string()))
+    return options
+
+
+def _der_int(value: int) -> bytes:
+    raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return b"\x02" + bytes([len(raw)]) + raw
+
+
+def _verify_ssh_cert_signature(ca_type: str, ca_key, sig_alg: str,
+                               signed: bytes, signature: bytes):
+    """(status, note) for an OpenSSH certificate signature.
+
+    ``verified`` proves the embedded signature key signed these exact
+    bytes; it says nothing about whether that CA is trusted.
+    """
+    if ca_key is None:
+        return "unverifiable_here", \
+            f"{ca_type} signature verification not implemented here"
+    kind, key = ca_key
+    try:
+        if kind == "ed25519" and sig_alg == "ssh-ed25519":
+            ok = _verify_ed25519(key, signed, signature)
+        elif kind == "rsa" and sig_alg in (
+                "ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"):
+            hash_name = {"ssh-rsa": "sha1", "rsa-sha2-256": "sha256",
+                         "rsa-sha2-512": "sha512"}[sig_alg]
+            ok = _verify_rsa_pkcs1(key[0], key[1], hash_name,
+                                   signed, signature)
+        elif kind == "ec" and sig_alg == ca_type:
+            reader = _SshReader(signature)
+            r = _ssh_mpint(reader.read_string())
+            s = _ssh_mpint(reader.read_string())
+            if not reader.done():
+                return "invalid", "trailing bytes in ECDSA signature"
+            hash_name = {"nistp256": "sha256", "nistp384": "sha384",
+                         "nistp521": "sha512"}[
+                             "nistp" + ca_type.rsplit("nistp", 1)[1]]
+            body = _der_int(r) + _der_int(s)
+            der_sig = b"\x30" + bytes([len(body)]) + body \
+                if len(body) < 128 else None
+            if der_sig is None:  # P-521 r/s can exceed short-form length
+                raw_len = len(body).to_bytes(
+                    (len(body).bit_length() + 7) // 8, "big")
+                der_sig = b"\x30" + bytes([0x80 | len(raw_len)]) \
+                    + raw_len + body
+            ok = _verify_ecdsa(key, hash_name, signed, der_sig)
+        elif kind == "dsa" and sig_alg == "ssh-dss":
+            if len(signature) != 40:
+                return "invalid", "DSA signature is not 40 bytes"
+            r = int.from_bytes(signature[:20], "big")
+            s = int.from_bytes(signature[20:], "big")
+            body = _der_int(r) + _der_int(s)
+            ok = _verify_dsa(key, "sha1", signed,
+                             b"\x30" + bytes([len(body)]) + body)
+        else:
+            return "invalid", (f"signature algorithm {sig_alg!r} does "
+                               f"not match CA key type {ca_type!r}")
+    except (ValueError, IndexError):
+        return "invalid", "malformed signature encoding"
+    if ok:
+        return "verified", "signature verifies under the embedded CA key"
+    return "invalid", "signature does not verify under the embedded CA key"
+
+
+def _ssh_certificate_asset(cert_type: str, blob: bytes) -> dict | None:
+    """Parse an OpenSSH certificate blob (PROTOCOL.certkeys)."""
+    base_type = _SSH_CERT_TYPES[cert_type]
+    try:
+        reader = _SshReader(blob)
+        if reader.read_string().decode("ascii") != cert_type:
+            return None
+        reader.read_string()  # nonce
+        info, _subject_key, raw_fields = _ssh_key_fields(reader, base_type)
+        serial = reader.read_uint(8)
+        cert_kind = reader.read_uint(4)
+        if cert_kind not in (1, 2):
+            return None  # 1 = user, 2 = host; anything else is malformed
+        key_id = reader.read_string().decode("utf-8", "replace")
+        principals_field = reader.read_string()
+        principals_reader = _SshReader(principals_field)
+        principals = []
+        while not principals_reader.done():
+            principals.append(
+                principals_reader.read_string().decode("utf-8"))
+        valid_after = reader.read_uint(8)
+        valid_before = reader.read_uint(8)
+        critical = _ssh_options(reader.read_string())
+        extensions = _ssh_options(reader.read_string())
+        if reader.read_string():
+            return None  # reserved field must be empty
+        ca_blob = reader.read_string()
+        ca_type, _ca_info, ca_key = _ssh_plain_key(ca_blob)
+        signed = blob[:reader.offset]
+        signature_field = reader.read_string()
+        if not reader.done():
+            return None
+        sig_reader = _SshReader(signature_field)
+        sig_alg = sig_reader.read_string().decode("ascii")
+        signature = sig_reader.read_string()
+        if not sig_reader.done():
+            return None
+    except (ValueError, UnicodeDecodeError):
+        return None  # malformed blob: not an asset, never guessed
+    label, vulnerable = _SSH_TYPES[base_type]
+    ca_label, ca_vulnerable = _SSH_TYPES[ca_type]
+    # Authentication depends on both keys: a post-quantum subject key
+    # certified by a classical CA (or vice versa) is still exposed.
+    if vulnerable is True or ca_vulnerable is True:
+        combined: bool | None = True
+    elif vulnerable is None or ca_vulnerable is None:
+        combined = None
+    else:
+        combined = False
+    asset: dict = {
+        "kind": "ssh-certificate", "algorithm": label,
+        "ssh_type": cert_type, "subject_ssh_type": base_type,
+        "quantum_vulnerable": combined,
+        "subject_quantum_vulnerable": vulnerable,
+        "ca_algorithm": ca_label, "ca_ssh_type": ca_type,
+        "ca_quantum_vulnerable": ca_vulnerable,
+        "ca_fingerprint_sha256": _ssh_fingerprint(ca_blob),
+        "certificate_fingerprint_sha256":
+            hashlib.sha256(blob).hexdigest(),
+        "serial": serial,
+        "cert_type": "user" if cert_kind == 1 else "host",
+        "key_id": key_id, "principals": principals,
+        "signature_algorithm": sig_alg,
+    }
+    asset.update(info)
+    plain_blob = b"".join(
+        struct.pack(">I", len(field)) + field
+        for field in [base_type.encode()] + raw_fields)
+    asset["subject_key_fingerprint_sha256"] = _ssh_fingerprint(plain_blob)
+    # 0 = valid from the epoch, 2**64-1 = forever (ssh-keygen -V
+    # always:forever); neither bound is an expiry claim.
+    notes: list[str] = []
+    if valid_after:
+        asset["not_valid_before"] = datetime.fromtimestamp(
+            valid_after, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if valid_before != 2 ** 64 - 1:
+        asset["not_valid_after"] = datetime.fromtimestamp(
+            valid_before, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if valid_after and valid_before != 2 ** 64 - 1 \
+            and valid_after > valid_before:
+        notes.append("validity window is empty (after > before)")
+    if not principals:
+        notes.append("no principals: valid for no user/host name")
+    for field_name, options in (("critical_options", critical),
+                                ("extensions", extensions)):
+        names = [name for name, _value in options]
+        asset[field_name] = names
+        if names != sorted(names):
+            notes.append(f"{field_name} not in lexical order")
+        if len(set(names)) != len(names):
+            notes.append(f"duplicate {field_name}")
+    critical_values = {}
+    for name, value in critical:
+        try:
+            inner = _SshReader(value)
+            critical_values[name] = inner.read_string().decode("utf-8")
+            if not inner.done():
+                raise ValueError("trailing bytes")
+        except (ValueError, UnicodeDecodeError):
+            notes.append(f"critical option {name!r} value is malformed")
+    if critical_values:
+        asset["critical_option_values"] = critical_values
+    unknown_critical = [name for name, _v in critical
+                        if name not in _KNOWN_CRITICAL_OPTIONS]
+    if unknown_critical:
+        # OpenSSH refuses certificates with unknown critical options.
+        asset["unknown_critical_options"] = unknown_critical
+        notes.append("unknown critical option: OpenSSH rejects this "
+                     "certificate")
+    if notes:
+        asset["certificate_notes"] = notes
+    status, note = _verify_ssh_cert_signature(
+        ca_type, ca_key, sig_alg, signed, signature)
+    asset["signature_status"] = status
+    asset["signature_note"] = note
+    return asset
+
+
 def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
     try:
         blob = base64.b64decode(blob_b64, validate=True)
     except (binascii.Error, ValueError):
         return None
-    if len(blob) < 4:
-        return None
-    (name_len,) = struct.unpack(">I", blob[:4])
-    if 4 + name_len > len(blob) \
-            or blob[4:4 + name_len].decode("ascii", "replace") != key_type:
+    if key_type in _SSH_CERT_TYPES:
+        return _ssh_certificate_asset(key_type, blob)
+    try:
+        parsed_type, info, _key = _ssh_plain_key(blob)
+    except (ValueError, UnicodeDecodeError):
+        return None  # blob must self-describe as a well-formed key
+    if parsed_type != key_type:
         return None  # blob must self-describe as the claimed type
-    label, vulnerable = _SSH_TYPES.get(key_type, (key_type, None))
+    label, vulnerable = _SSH_TYPES[key_type]
     asset: dict = {"kind": "ssh-public-key", "algorithm": label,
-                   "ssh_type": key_type, "quantum_vulnerable": vulnerable}
-    if key_type == "ssh-rsa":  # string type, mpint e, mpint n
-        offset = 4 + name_len
-        try:
-            for _ in range(2):
-                (field_len,) = struct.unpack(">I", blob[offset:offset + 4])
-                offset += 4
-                field = blob[offset:offset + field_len]
-                offset += field_len
-            asset["key_bits"] = int.from_bytes(
-                field.lstrip(b"\x00"), "big").bit_length()
-        except (struct.error, IndexError):
-            pass
+                   "ssh_type": key_type, "quantum_vulnerable": vulnerable,
+                   "fingerprint_sha256": _ssh_fingerprint(blob)}
+    asset.update(info)
     return asset
 
 
@@ -1509,6 +1854,8 @@ def inventory_text(text: str, source: str, now=None,
     for match in _SSH_RE.finditer(text):
         asset = _ssh_asset(match.group(1), match.group(2))
         if asset:
+            if now is not None and asset.get("kind") == "ssh-certificate":
+                evaluate_validity(asset, now, expiring_within_days)
             asset["file"] = source
             assets.append(asset)
     return assets, private_skipped
@@ -1590,13 +1937,16 @@ def inventory(root: str | Path, now=None,
                     "private_key_blocks_skipped": private_skipped,
                     "certificates_expired": sum(
                         1 for a in assets
-                        if a.get("validity_status") == "expired"),
+                        if a.get("kind") == "certificate"
+                        and a.get("validity_status") == "expired"),
                     "certificates_expiring": sum(
                         1 for a in assets
-                        if a.get("validity_status") == "expiring"),
+                        if a.get("kind") == "certificate"
+                        and a.get("validity_status") == "expiring"),
                     "certificates_not_yet_valid": sum(
                         1 for a in assets
-                        if a.get("validity_status") == "not_yet_valid"),
+                        if a.get("kind") == "certificate"
+                        and a.get("validity_status") == "not_yet_valid"),
                     "certificates_self_issued": sum(
                         1 for a in assets
                         if a.get("chain_status") == "self_issued"),
@@ -1605,16 +1955,20 @@ def inventory(root: str | Path, now=None,
                         if a.get("chain_status") == "self_signed"),
                     "certificates_signature_verified": sum(
                         1 for a in assets
-                        if a.get("signature_status") == "verified"),
+                        if a.get("kind") == "certificate"
+                        and a.get("signature_status") == "verified"),
                     "certificates_signature_invalid": sum(
                         1 for a in assets
-                        if a.get("signature_status") == "invalid"),
+                        if a.get("kind") == "certificate"
+                        and a.get("signature_status") == "invalid"),
                     "certificates_signature_unverifiable": sum(
                         1 for a in assets
-                        if a.get("signature_status") == "unverifiable_here"),
+                        if a.get("kind") == "certificate"
+                        and a.get("signature_status") == "unverifiable_here"),
                     "certificates_signature_not_checked": sum(
                         1 for a in assets
-                        if a.get("signature_status") == "not_checked"),
+                        if a.get("kind") == "certificate"
+                        and a.get("signature_status") == "not_checked"),
                     "certificates_linked": sum(
                         1 for a in assets
                         if a.get("chain_status") == "linked"),
@@ -1645,7 +1999,29 @@ def inventory(root: str | Path, now=None,
                         if a.get("issuer_constraint_status") == "unknown"),
                     "certificates_path_len_exceeded": sum(
                         1 for a in assets
-                        if a.get("path_len_exceeded") is True)},
+                        if a.get("path_len_exceeded") is True),
+                    "ssh_certificates": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"),
+                    "ssh_certificates_expired": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"
+                        and a.get("validity_status") == "expired"),
+                    "ssh_certificates_expiring": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"
+                        and a.get("validity_status") == "expiring"),
+                    "ssh_certificates_signature_verified": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"
+                        and a.get("signature_status") == "verified"),
+                    "ssh_certificates_signature_invalid": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"
+                        and a.get("signature_status") == "invalid"),
+                    "ssh_certificates_unknown_critical_options": sum(
+                        1 for a in assets
+                        if a.get("unknown_critical_options"))},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -1660,6 +2036,10 @@ def inventory(root: str | Path, now=None,
                   "path_len_exceeded), absent basicConstraints is "
                   "unknown, never assumed CA, and "
                   "presence in a tree does not prove a key is in use. "
+                  "OpenSSH certificates are parsed with principals, "
+                  "validity, critical options and CA signature status; "
+                  "a verified SSH CA signature is internal "
+                  "consistency, not CA trust. "
                   "Private-key blocks are counted, never parsed.",
     }
 
