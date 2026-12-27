@@ -20,16 +20,24 @@ only for ``.der``/``.cer``/``.crt`` names and only when one DER
 SEQUENCE consumes the whole file and parses as a certificate or SPKI,
 so random binaries and private-key DER are never guessed at.
 
+Certificates also carry a SHA-256 fingerprint and subject/authority
+key identifiers, and ``link_chains`` matches each issuer to the
+inventoried certificates (self-issued / linked / orphan / ambiguous).
+
 Honest scope: this reads algorithm identifiers, key sizes, names,
-validity bounds and dNSName SANs only. Expiry evaluation compares the
-extracted bounds with a supplied clock; it does not validate
-certificate chains, check revocation, or tell whether a key is
-actually in use; an unknown OID is reported as unknown, never guessed.
+validity bounds, dNSName SANs and key identifiers only. Expiry
+evaluation compares the extracted bounds with a supplied clock, and
+linkage is name/key-identifier matching -- neither validates
+certificate chains (no signature is verified, so self-issued is never
+reported as self-signed), checks revocation, or tells whether a key
+is actually in use; an unknown OID is reported as unknown, never
+guessed.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 import struct
@@ -281,18 +289,19 @@ def _algorithm_of(spki_content: bytes) -> dict:
     return asset
 
 
-def _san_dns_names(tbs: list[tuple[int, bytes]], idx: int) -> list[str]:
-    """dNSName subjectAltNames from the [3] extensions, or []."""
+def _extensions(tbs: list[tuple[int, bytes]], idx: int) -> dict[str, bytes]:
+    """{extension OID: extnValue bytes} from the [3] extensions, or {}."""
     for tag, content in tbs[idx + 6:]:
         if tag != 0xA3:  # [3] EXPLICIT Extensions
             continue
         try:
             wrappers = _children(content)
             if len(wrappers) != 1 or wrappers[0][0] != 0x30:
-                return []
+                return {}
             extensions = _children(wrappers[0][1])
         except ValueError:
-            return []
+            return {}
+        out: dict[str, bytes] = {}
         for ext_tag, ext in extensions:
             if ext_tag != 0x30:
                 continue
@@ -300,28 +309,69 @@ def _san_dns_names(tbs: list[tuple[int, bytes]], idx: int) -> list[str]:
                 parts = _children(ext)
                 if len(parts) < 2 or parts[0][0] != 0x06:
                     continue
-                if _decode_oid(parts[0][1]) != "2.5.29.17":
-                    continue
                 value = parts[-1]  # extnValue OCTET STRING (critical opt.)
-                if value[0] != 0x04:
-                    return []
-                seq_tag, names, end = _read_tlv(value[1], 0)
-                if seq_tag != 0x30 or end != len(value[1]):
-                    return []
-                out = []
-                for name_tag, name in _children(names):
-                    if name_tag != 0x82:  # [2] dNSName, IA5String
-                        continue
-                    try:
-                        dns = name.decode("ascii").strip()
-                    except UnicodeDecodeError:
-                        continue
-                    if dns:
-                        out.append(dns)
-                return out
+                if value[0] == 0x04:
+                    out.setdefault(_decode_oid(parts[0][1]), value[1])
             except ValueError:
-                return []
-    return []
+                continue
+        return out
+    return {}
+
+
+def _san_dns_names(tbs: list[tuple[int, bytes]], idx: int) -> list[str]:
+    """dNSName subjectAltNames from the [3] extensions, or []."""
+    raw = _extensions(tbs, idx).get("2.5.29.17")
+    if raw is None:
+        return []
+    try:
+        seq_tag, names, end = _read_tlv(raw, 0)
+        if seq_tag != 0x30 or end != len(raw):
+            return []
+        out = []
+        for name_tag, name in _children(names):
+            if name_tag != 0x82:  # [2] dNSName, IA5String
+                continue
+            try:
+                dns = name.decode("ascii").strip()
+            except UnicodeDecodeError:
+                continue
+            if dns:
+                out.append(dns)
+        return out
+    except ValueError:
+        return []
+
+
+def _key_identifiers(tbs: list[tuple[int, bytes]],
+                     idx: int) -> tuple[str | None, str | None]:
+    """(subjectKeyIdentifier, authorityKeyIdentifier) as hex, or None.
+
+    SKI (2.5.29.14) wraps an OCTET STRING; AKI (2.5.29.35) is a SEQUENCE
+    whose [0] keyIdentifier is the only field read here. Malformed
+    extensions yield None, never a guess.
+    """
+    exts = _extensions(tbs, idx)
+    ski = aki = None
+    raw = exts.get("2.5.29.14")
+    if raw is not None:
+        try:
+            tag, content, end = _read_tlv(raw, 0)
+            if tag == 0x04 and end == len(raw) and content:
+                ski = content.hex()
+        except ValueError:
+            pass
+    raw = exts.get("2.5.29.35")
+    if raw is not None:
+        try:
+            tag, content, end = _read_tlv(raw, 0)
+            if tag == 0x30 and end == len(raw):
+                for field_tag, field in _children(content):
+                    if field_tag == 0x80 and field:  # [0] keyIdentifier
+                        aki = field.hex()
+                        break
+        except ValueError:
+            pass
+    return ski, aki
 
 
 def _coerce_now(now) -> datetime:
@@ -385,6 +435,7 @@ def _certificate_asset(der: bytes) -> dict:
         raise ValueError("certificate without SPKI")
     asset = _algorithm_of(spki[1])
     asset["kind"] = "certificate"
+    asset["fingerprint_sha256"] = hashlib.sha256(der).hexdigest()
     for field, pos in (("issuer", idx + 2), ("subject", idx + 4)):
         if tbs[pos][0] == 0x30:
             name = _render_name(tbs[pos][1])
@@ -404,6 +455,11 @@ def _certificate_asset(der: bytes) -> dict:
     dns_names = _san_dns_names(tbs, idx)
     if dns_names:
         asset["subject_alt_names"] = dns_names
+    ski, aki = _key_identifiers(tbs, idx)
+    if ski:
+        asset["subject_key_identifier"] = ski
+    if aki:
+        asset["authority_key_identifier"] = aki
     sig_parts = _children(parts[1][1]) if parts[1][0] == 0x30 else []
     if sig_parts and sig_parts[0][0] == 0x06:
         sig_oid = _decode_oid(sig_parts[0][1])
@@ -440,6 +496,94 @@ def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
         except (struct.error, IndexError):
             pass
     return asset
+
+
+def link_chains(assets: list[dict]) -> list[dict]:
+    """Annotate certificates with issuer linkage within this inventory.
+
+    Matching is by rendered issuer name == subject name, disambiguated
+    by authority/subject key identifiers when present. This is linkage,
+    NOT chain validation: no signature is verified, so a name match is
+    labelled ``self_issued`` (subject == issuer), never "self-signed".
+    Statuses: ``self_issued``, ``linked`` (unique issuer cert present,
+    ``issuer_fingerprint_sha256`` set), ``orphan`` (issuer cert absent;
+    ``chain_note`` says when the name is present but the AKI matches no
+    inventoried key, i.e. a rekeyed issuer), ``ambiguous`` (several
+    distinct certs share the issuer name and no AKI picks one;
+    ``issuer_candidate_fingerprints`` listed), ``unknown`` (no issuer
+    name extracted). Duplicate copies of one certificate (same
+    fingerprint) are one identity. ``chain_depth`` counts hops to a
+    self-issued cert (0 for itself); it is absent for orphan/ambiguous/
+    unknown and for cycles, which never reach a self-issued cert.
+    """
+    certs = [a for a in assets if a.get("kind") == "certificate"]
+    by_subject: dict[str, dict[str, dict]] = {}
+    for cert in certs:
+        if cert.get("subject"):
+            by_subject.setdefault(cert["subject"], {})[
+                cert.get("fingerprint_sha256", id(cert))] = cert
+    for cert in certs:
+        for field in ("chain_status", "chain_note", "chain_depth",
+                      "issuer_fingerprint_sha256",
+                      "issuer_candidate_fingerprints"):
+            cert.pop(field, None)
+        issuer = cert.get("issuer")
+        if not issuer:
+            cert["chain_status"] = "unknown"
+            continue
+        candidates = list(by_subject.get(issuer, {}).values())
+        aki = cert.get("authority_key_identifier")
+        if aki:
+            keyed = [c for c in candidates
+                     if c.get("subject_key_identifier") == aki]
+            if len(keyed) == 1:
+                candidates = keyed
+            elif not keyed:
+                cert["chain_status"] = "orphan"
+                if candidates:
+                    cert["chain_note"] = (
+                        "issuer name present but authority key identifier "
+                        "matches no inventoried certificate (rekeyed "
+                        "issuer?)")
+                continue
+            else:
+                candidates = keyed
+        if not candidates:
+            cert["chain_status"] = "orphan"
+        elif len(candidates) > 1:
+            cert["chain_status"] = "ambiguous"
+            cert["issuer_candidate_fingerprints"] = sorted(
+                c["fingerprint_sha256"] for c in candidates
+                if c.get("fingerprint_sha256"))
+        else:
+            parent = candidates[0]
+            cert["issuer_fingerprint_sha256"] = parent.get(
+                "fingerprint_sha256")
+            cert["chain_status"] = (
+                "self_issued"
+                if parent.get("fingerprint_sha256")
+                == cert.get("fingerprint_sha256") else "linked")
+    by_fingerprint = {c["fingerprint_sha256"]: c for c in certs
+                      if c.get("fingerprint_sha256")}
+    for cert in certs:
+        if cert["chain_status"] not in ("self_issued", "linked"):
+            continue
+        depth, seen, node = 0, set(), cert
+        while node["chain_status"] == "linked":
+            fingerprint = node.get("fingerprint_sha256")
+            if fingerprint in seen:
+                depth = None  # cycle: never reaches a self-issued cert
+                break
+            seen.add(fingerprint)
+            node = by_fingerprint.get(node.get("issuer_fingerprint_sha256"))
+            if node is None:
+                depth = None
+                break
+            depth += 1
+        if depth is not None:
+            cert["chain_depth"] = depth
+    return assets
+
 
 
 def inventory_text(text: str, source: str, now=None,
@@ -483,20 +627,27 @@ _DER_SUFFIXES = {".der", ".cer", ".crt"}
 
 
 def _der_asset(raw: bytes) -> dict | None:
-    """One whole-file DER certificate/SPKI, or None (never a guess)."""
-    data = raw.strip()
-    try:
-        tag, content, end = _read_tlv(data, 0)
-        if tag != 0x30 or end != len(data):
-            return None
+    """One whole-file DER certificate/SPKI, or None (never a guess).
+
+    Exact bytes first: a certificate's last signature byte may itself
+    be a whitespace value (0x09/0x0A/0x20...), so blindly stripping
+    would truncate real DER. Only if the exact bytes do not parse as
+    one whole-file SEQUENCE are trailing-newline variants tried.
+    """
+    for data in dict.fromkeys((raw, raw.rstrip(b"\r\n"), raw.strip())):
         try:
-            return _certificate_asset(data)
-        except ValueError:
-            asset = _algorithm_of(content)
-            asset["kind"] = "public-key"
-            return asset
-    except (ValueError, IndexError):
-        return None
+            tag, content, end = _read_tlv(data, 0)
+            if tag != 0x30 or end != len(data):
+                continue
+            try:
+                return _certificate_asset(data)
+            except ValueError:
+                asset = _algorithm_of(content)
+                asset["kind"] = "public-key"
+                return asset
+        except (ValueError, IndexError):
+            continue
+    return None
 
 
 def inventory(root: str | Path, now=None,
@@ -532,6 +683,7 @@ def inventory(root: str | Path, now=None,
             expiring_within_days=expiring_within_days)
         assets.extend(found)
         private_skipped += skipped
+    link_chains(assets)
     vulnerable = sum(1 for a in assets if a["quantum_vulnerable"] is True)
     pqc = sum(1 for a in assets if a["quantum_vulnerable"] is False)
     unknown = sum(1 for a in assets if a["quantum_vulnerable"] is None)
@@ -552,10 +704,25 @@ def inventory(root: str | Path, now=None,
                         if a.get("validity_status") == "expiring"),
                     "certificates_not_yet_valid": sum(
                         1 for a in assets
-                        if a.get("validity_status") == "not_yet_valid")},
+                        if a.get("validity_status") == "not_yet_valid"),
+                    "certificates_self_issued": sum(
+                        1 for a in assets
+                        if a.get("chain_status") == "self_issued"),
+                    "certificates_linked": sum(
+                        1 for a in assets
+                        if a.get("chain_status") == "linked"),
+                    "certificates_orphan": sum(
+                        1 for a in assets
+                        if a.get("chain_status") == "orphan"),
+                    "certificates_ambiguous_issuer": sum(
+                        1 for a in assets
+                        if a.get("chain_status") == "ambiguous")},
         "caveat": "Algorithm/name/validity/SAN inventory only: expiry "
-                  "is evaluated against evaluated_at, but there is no "
-                  "chain validation or revocation check, and presence "
+                  "is evaluated against evaluated_at and issuer linkage "
+                  "is by name/key-identifier match within this inventory "
+                  "(self_issued is not signature-verified self-signed); "
+                  "there is no chain validation or revocation check, "
+                  "and presence "
                   "in a tree does not prove a key is in use. "
                   "Private-key blocks are counted, never parsed.",
     }
@@ -591,8 +758,9 @@ def main(argv: list[str] | None = None) -> int:
         flag = {True: "VULNERABLE", False: "PQC", None: "UNKNOWN"}[
             asset["quantum_vulnerable"]]
         validity = asset.get("validity_status", "")
+        chain = asset.get("chain_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
-              f"{validity:14} {asset['file']}")
+              f"{validity:14} {chain:12} {asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 
