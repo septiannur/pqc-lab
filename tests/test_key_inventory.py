@@ -7,8 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pqc_lab.key_inventory import (evaluate_validity, inventory,
-                                   inventory_text, link_chains,
+from pqc_lab.key_inventory import (check_revocation, evaluate_validity,
+                                   inventory, inventory_text, link_chains,
+                                   parse_krl,
                                    verify_certificate_signature)
 
 
@@ -1140,6 +1141,190 @@ class TestSshCertificates(unittest.TestCase):
         assets, _ = inventory_text(text, "known_hosts")
         self.assertEqual([a["cert_type"] for a in assets],
                          ["host", "user"])
+
+
+def _krl(sections, comment=b"test-krl", version=7):
+    header = (b"SSHKRL\n\x00"
+              + struct.pack(">IQQQ", 1, version, 1700000000, 0)
+              + _ssh_str(b"") + _ssh_str(comment))
+    return header + b"".join(
+        bytes([kind]) + _ssh_str(body) for kind, body in sections)
+
+
+def _ed_blob(byte):
+    return _ssh_str(b"ssh-ed25519") + _ssh_str(bytes([byte]) * 32)
+
+
+class TestSshKrl(unittest.TestCase):
+    # _constructed_cert: XMSS subject, serial 9, key ID
+    # "constructed-1", Ed25519 CA key 0x07*32. Semantics below mirror
+    # `ssh-keygen -Q` on OpenSSH 9.6 (see research log iteration 35).
+    def _assets(self, krl_bytes_list):
+        assets, _ = inventory_text(
+            _constructed_cert()
+            + "ssh-ed25519 " + base64.b64encode(_ed_blob(0x11)).decode()
+            + " plain@test\n"
+            + "ssh-ed25519 " + base64.b64encode(_ed_blob(0x22)).decode()
+            + " other@test\n", "keys.pub")
+        for i, data in enumerate(krl_bytes_list):
+            krl = parse_krl(data)
+            self.assertIsNotNone(krl)
+            krl["file"] = f"revoked{i}.krl"
+            assets.append(krl)
+        check_revocation(assets)
+        cert = next(a for a in assets if a["kind"] == "ssh-certificate")
+        plains = [a for a in assets if a["kind"] == "ssh-public-key"]
+        return cert, plains, assets
+
+    def test_parse_all_section_kinds(self):
+        import hashlib
+        ca = _ed_blob(0x07)
+        cert_body = (_ssh_str(ca) + _ssh_str(b"")
+                     + bytes([0x20]) + _ssh_str(struct.pack(">QQ", 9, 11))
+                     + bytes([0x21]) + _ssh_str(struct.pack(">QQ", 20, 22))
+                     + bytes([0x22]) + _ssh_str(
+                         struct.pack(">Q", 100) + _ssh_str(b"\x05"))
+                     + bytes([0x23]) + _ssh_str(_ssh_str(b"constructed-1")))
+        data = _krl([
+            (1, cert_body),
+            (2, _ssh_str(_ed_blob(0x11))),
+            (3, _ssh_str(hashlib.sha1(_ed_blob(0x22)).digest())),
+            (5, _ssh_str(hashlib.sha256(_ed_blob(0x33)).digest())),
+            (255, _ssh_str(b"x@example.com") + b"\x00" + _ssh_str(b"hi")),
+        ]) + bytes([4]) + _ssh_str(ca) + _ssh_str(b"fakesig")
+        krl = parse_krl(data)
+        self.assertEqual((krl["kind"], krl["krl_version"],
+                          krl["comment"], krl["generated_date"]),
+                         ("ssh-krl", 7, "test-krl", "2023-11-14T22:13:20Z"))
+        section = krl["certificate_sections"][0]
+        self.assertEqual(section["serials"], [9, 11])
+        self.assertEqual(section["serial_ranges"], [[20, 22]])
+        self.assertEqual(section["serial_bitmaps"][0]["serials"],
+                         [100, 102])
+        self.assertEqual(section["key_ids"], ["constructed-1"])
+        self.assertEqual(krl["revoked_explicit_keys"], 1)
+        self.assertEqual(krl["revoked_fingerprints"], 2)
+        # 2 list + 3 range + 2 bitmap serials.
+        self.assertEqual(krl["revoked_certificate_serials"], 7)
+        self.assertEqual(krl["signature_sections"], 1)
+        self.assertTrue(any("not verified" in n
+                            for n in krl["krl_notes"]))
+        self.assertTrue(any("non-critical" in n
+                            for n in krl["krl_notes"]))
+
+    def test_revocation_matching_mirrors_ssh_keygen_q(self):
+        import hashlib
+        ca = _ed_blob(0x07)
+        # Cert revoked by serial (CA-scoped) and key ID; plain 0x11
+        # by explicit key; plain 0x22 by SHA256 fingerprint.
+        cert_body = (_ssh_str(ca) + _ssh_str(b"")
+                     + bytes([0x20]) + _ssh_str(struct.pack(">Q", 9))
+                     + bytes([0x23]) + _ssh_str(_ssh_str(b"constructed-1")))
+        cert, plains, _ = self._assets([_krl([
+            (1, cert_body), (2, _ssh_str(_ed_blob(0x11))),
+            (5, _ssh_str(hashlib.sha256(_ed_blob(0x22)).digest()))])])
+        self.assertEqual(cert["revocation_status"], "revoked")
+        self.assertEqual(cert["revocation_reasons"],
+                         ["certificate_key_id", "certificate_serial"])
+        self.assertEqual(cert["revoked_by"], ["revoked0.krl"])
+        self.assertEqual([p["revocation_status"] for p in plains],
+                         ["revoked", "revoked"])
+        self.assertEqual(plains[0]["revocation_reasons"],
+                         ["explicit_key"])
+        self.assertEqual(plains[1]["revocation_reasons"],
+                         ["fingerprint_sha256"])
+        # Wrong CA serial + unrelated fingerprint: nothing revoked.
+        wrong = (_ssh_str(_ed_blob(0x09)) + _ssh_str(b"")
+                 + bytes([0x20]) + _ssh_str(struct.pack(">Q", 9)))
+        cert, plains, _ = self._assets([_krl([(1, wrong)])])
+        self.assertEqual(cert["revocation_status"],
+                         "not_revoked_by_inventoried_krl")
+        self.assertEqual({p["revocation_status"] for p in plains},
+                         {"not_revoked_by_inventoried_krl"})
+        # Empty CA applies to all CAs (key ID); range and bitmap too.
+        all_ca = (_ssh_str(b"") + _ssh_str(b"")
+                  + bytes([0x23]) + _ssh_str(_ssh_str(b"constructed-1")))
+        cert, _, _ = self._assets([_krl([(1, all_ca)])])
+        self.assertEqual(cert["revocation_reasons"],
+                         ["certificate_key_id"])
+        ranged = (_ssh_str(ca) + _ssh_str(b"")
+                  + bytes([0x21]) + _ssh_str(struct.pack(">QQ", 8, 10))
+                  + bytes([0x22]) + _ssh_str(
+                      struct.pack(">Q", 0) + _ssh_str(b"\x02\x00")))
+        cert, _, _ = self._assets([_krl([(1, ranged)])])
+        self.assertEqual(cert["revocation_reasons"],
+                         ["certificate_serial_bitmap",
+                          "certificate_serial_range"])
+        # Explicit/fingerprint sections match a certificate's
+        # subject key (measured: ssh-keygen -Q revokes the cert).
+        subject = _ssh_str(b"ssh-xmss@openssh.com") + _ssh_str(b"\x06" * 64)
+        cert, _, _ = self._assets([_krl([
+            (3, _ssh_str(hashlib.sha1(subject).digest()))])])
+        self.assertEqual(cert["revocation_reasons"],
+                         ["fingerprint_sha1"])
+        # No KRL inventoried: not_checked, never "not revoked".
+        cert, plains, _ = self._assets([])
+        self.assertEqual(cert["revocation_status"], "not_checked")
+        self.assertEqual({p["revocation_status"] for p in plains},
+                         {"not_checked"})
+
+    def test_malformed_krls_rejected(self):
+        ca = _ed_blob(0x07)
+        cert_blob = base64.b64decode(
+            _SSH_CERTS["user-cert"].split()[1])
+        bad = [
+            b"XXXXXXX\x00" + _krl([])[8:],                # bad magic
+            b"SSHKRL\n\x00" + struct.pack(">IQQQ", 2, 0, 0, 0)
+            + _ssh_str(b"") + _ssh_str(b""),              # version 2
+            _krl([(2, _ssh_str(ca))])[:-3],               # truncated
+            _krl([(99, b"xyz")]),                         # unknown section
+            _krl([(255, _ssh_str(b"x@example.com") + b"\x01"
+                   + _ssh_str(b"hi"))]),                  # critical ext
+            _krl([(5, _ssh_str(b"\x00" * 31))]),          # bad hash length
+            _krl([(1, _ssh_str(ca) + _ssh_str(b"") + bytes([0x21])
+                   + _ssh_str(struct.pack(">QQ", 12, 10)))]),  # inverted
+            _krl([(1, _ssh_str(ca) + _ssh_str(b"") + bytes([0x22])
+                   + _ssh_str(struct.pack(">Q", 0)
+                              + _ssh_str(b"\x80")))]),   # negative bitmap
+            _krl([(2, _ssh_str(cert_blob))]),             # cert as explicit
+            _krl([(1, _ssh_str(ca) + _ssh_str(b"") + bytes([0x40])
+                   + _ssh_str(b""))]),                    # unknown subsec
+        ]
+        for data in bad:
+            self.assertIsNone(parse_krl(data), data[:20])
+        # Empty explicit-key section: OpenSSH accepts it; noted.
+        krl = parse_krl(_krl([(2, b"")]))
+        self.assertEqual(krl["revoked_explicit_keys"], 0)
+        self.assertTrue(any("empty explicit-key" in n
+                            for n in krl["krl_notes"]))
+
+    def test_inventory_dir_and_cbom(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        ca = _ed_blob(0x07)
+        cert_body = (_ssh_str(ca) + _ssh_str(b"")
+                     + bytes([0x20]) + _ssh_str(struct.pack(">Q", 9)))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "keys.pub").write_text(_constructed_cert())
+            Path(tmp, "revoked.krl").write_bytes(_krl([(1, cert_body)]))
+            report = inventory(tmp, now="2026-12-28T00:00:00Z")
+        self.assertEqual(report["summary"]["ssh_krls"], 1)
+        self.assertEqual(report["summary"]["ssh_assets_revoked"], 1)
+        krl = next(a for a in report["assets"]
+                   if a["kind"] == "ssh-krl")
+        self.assertNotIn("'_bitmap'", str(krl))
+        cbom = inventory_to_cbom(report)
+        kinds = [c["cryptoProperties"]["assetType"]
+                 for c in cbom["components"]]
+        self.assertIn("related-crypto-material", kinds)
+        # No invented "OpenSSH KRL" algorithm component.
+        self.assertNotIn("OpenSSH KRL",
+                         [c["name"] for c in cbom["components"]
+                          if c["cryptoProperties"]["assetType"]
+                          == "algorithm"])
+        props = {p["value"] for c in cbom["components"]
+                 for p in c.get("properties", [])
+                 if p["name"] == "pqc-lab:revocation-status"}
+        self.assertEqual(props, {"revoked"})
 
 
 if __name__ == "__main__":
