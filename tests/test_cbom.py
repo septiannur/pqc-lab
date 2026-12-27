@@ -151,6 +151,42 @@ class TestCbomAssets(unittest.TestCase):
         self.assertEqual(prims["sha256WithRSAEncryption"], "signature")
         self.assertEqual(prims["ML-DSA-65"], "signature")
 
+
+    def test_ssh_certificate_component_and_signature_level(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        inventory = {"assets": [
+            {"kind": "ssh-certificate", "algorithm": "Ed25519",
+             "ssh_type": "ssh-ed25519-cert-v01@openssh.com",
+             "quantum_vulnerable": True, "key_id": "user-1",
+             "principals": ["alice"], "ca_algorithm": "ECDSA P-384",
+             "ca_quantum_vulnerable": True,
+             "signature_algorithm": "ecdsa-sha2-nistp384",
+             "not_valid_before": "2026-01-01T00:00:00Z",
+             "not_valid_after": "2027-01-01T00:00:00Z",
+             "file": "user-cert.pub"},
+            # PQC subject, classical issuer signature: the signature
+            # algorithm component must still carry level 0.
+            {"kind": "certificate", "algorithm": "ML-DSA-65",
+             "quantum_vulnerable": False,
+             "signature_algorithm": "sha256WithRSAEncryption",
+             "file": "mldsa.pem"},
+        ], "summary": {}, "caveat": "c"}
+        cbom = inventory_to_cbom(inventory,
+                                 timestamp="2026-12-28T00:00:00Z")
+        certs = [c for c in cbom["components"]
+                 if c["cryptoProperties"]["assetType"] == "certificate"]
+        self.assertEqual(len(certs), 2)
+        formats = {c["cryptoProperties"]["certificateProperties"]
+                   ["certificateFormat"] for c in certs}
+        self.assertEqual(formats, {"OpenSSH", "X.509"})
+        levels = {c["name"]: c["cryptoProperties"]["algorithmProperties"]
+                  .get("nistQuantumSecurityLevel")
+                  for c in cbom["components"]
+                  if c["cryptoProperties"]["assetType"] == "algorithm"}
+        self.assertEqual(levels["sha256WithRSAEncryption"], 0)
+        self.assertEqual(levels["ecdsa-sha2-nistp384"], 0)
+        self.assertEqual(levels["ML-DSA-65"], 3)
+
     def test_merge_with_scan_dedupes_algorithm_components(self):
         report = {"target": "tree", "readiness_score": 90, "caveat": "c",
                   "findings": [{"algorithm": "RSA", "severity": "high",

@@ -1007,6 +1007,140 @@ class KeyInventoryTest(unittest.TestCase):
         self.assertIn("key_cert_sign", props["pqc-lab:key-usage"])
         self.assertIn("true", props["pqc-lab:path-len-exceeded"])
 
+# Real throwaway OpenSSH certificates generated with ssh-keygen on
+# 2026-12-28 (private keys deleted, none committed): Ed25519 user cert
+# (alice,bob), RSA host cert valid forever, Ed25519 user cert with
+# force-command/source-address critical options signed by an ECDSA
+# P-384 CA, and an expired ECDSA P-256 user cert signed by an RSA CA
+# (rsa-sha2-512). Field expectations below are `ssh-keygen -L` output.
+_SSH_CERTS = {
+    "user-cert": (
+        "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIKcRbKEiAASUMxN7HJdhT5P46hO0a6YRlUZIuRu31B3uAAAAIH3wh7OgesI6yTMQxE0erN30xdkyTJvzZptHeo4Q9r3rAAAAAAAAACoAAAABAAAAC3VzZXItY2VydC0xAAAAEAAAAAVhbGljZQAAAANib2IAAAAAaycagAAAAABtCE4AAAAAAAAAAIIAAAAVcGVybWl0LVgxMS1mb3J3YXJkaW5nAAAAAAAAABdwZXJtaXQtYWdlbnQtZm9yd2FyZGluZwAAAAAAAAAWcGVybWl0LXBvcnQtZm9yd2FyZGluZwAAAAAAAAAKcGVybWl0LXB0eQAAAAAAAAAOcGVybWl0LXVzZXItcmMAAAAAAAAAAAAAADMAAAALc3NoLWVkMjU1MTkAAAAg+nAKcWQeaqFC2nFFfTFGWdTmnVkp8el6OAza3jAV5uEAAABTAAAAC3NzaC1lZDI1NTE5AAAAQHGjmAtOLms/JxoUQKMsjt/zUkrAICPWSAmlPgLXRoFJgDEp233eJO+nX69FUUsfpu7eWCJ58DN84Uhm4yhwPwo= user@test"),
+    "host-cert": (
+        "ssh-rsa-cert-v01@openssh.com AAAAHHNzaC1yc2EtY2VydC12MDFAb3BlbnNzaC5jb20AAAAguR2f4uSITHtXv864ZIVYCkoqpa/ojZbzT5YdDuPSdKEAAAADAQABAAABAQDB0/LidVY7uSj9ITMPDKsUaPryviCQT2eaOC1VL/gMdSbZv7bINh5Q9EV6YBw9qB9/Jxuwp0rWPbanZPr6pR9oAEy9EMVJQIAiEzBSL/RjnhxocoTWcK1wJlzw1V61o4Bw0wTn9/HDvHXU1Gz77p3LTgygDfh9r7nCd13Aq9JiNbrylxlXmEy2eNSOxsMAmCQXpK2yJB1wtEKziaCzGRlLq/aIF5EcOX3nk8HotPkj7TGvo5BxyaOrMUbihsGjJsNYLU8T6zGVaRjxpD/QyUP4iXbSqIKpLQlXXpZtjWI+rwaDqZjzfQB4W7g2evq3zbP7RkD61Zeb2xO/WsaUUtsRAAAAAAAAAAcAAAACAAAAC2hvc3QtY2VydC0xAAAAFAAAABBob3N0LmV4YW1wbGUuY29tAAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAADMAAAALc3NoLWVkMjU1MTkAAAAg+nAKcWQeaqFC2nFFfTFGWdTmnVkp8el6OAza3jAV5uEAAABTAAAAC3NzaC1lZDI1NTE5AAAAQOk1q6nPY9ehAr3djAhAVpaDZHhnZZkr5b1JOWul2hZDvlZYdRyiCfF+uPcCFt+miAhwtIG+fV2k3R3ralC8sQ8= host@test"),
+    "crit-cert": (
+        "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIKEV8N+jpsoLe55nNaWJrry54v5nNGETwTEE8S95WHNTAAAAIH3wh7OgesI6yTMQxE0erN30xdkyTJvzZptHeo4Q9r3rAAAAAAAAAGQAAAABAAAABmNyaXQtMQAAAAkAAAAFY2Fyb2wAAAAAaVW5AAAAAABrNuyAAAAASAAAAA1mb3JjZS1jb21tYW5kAAAADQAAAAkvYmluL3RydWUAAAAOc291cmNlLWFkZHJlc3MAAAAQAAAADDE5Mi4wLjIuMC8yNAAAAHAAAAAVcGVybWl0LVgxMS1mb3J3YXJkaW5nAAAAAAAAABdwZXJtaXQtYWdlbnQtZm9yd2FyZGluZwAAAAAAAAAWcGVybWl0LXBvcnQtZm9yd2FyZGluZwAAAAAAAAAOcGVybWl0LXVzZXItcmMAAAAAAAAAAAAAAIgAAAATZWNkc2Etc2hhMi1uaXN0cDM4NAAAAAhuaXN0cDM4NAAAAGEE6D8eoCvGJdLGYZzHOmtEyipxzlW1LQmQfs2/FWX0xEcd/pK9LgEg7m4OtlEgEKTnE5k/6nrVlGHc6BaO3yWax+Es7Xt6skSXhjYpwmJsG9dB+Gf5C63T/J5fIXygb6UhAAAAgwAAABNlY2RzYS1zaGEyLW5pc3RwMzg0AAAAaAAAADBAKqeOzYJs2s6GbmRRNHNrrkpriaH05Vad5JggYlg2COcup/OZfA0VfN0iWUnN9D0AAAAwXijRcY7CJ15uRzN94X7dyBOej1HTC3rzE8d4mkGU7Y/7XJOOg/PBvmFbAO7TWkIn user@test"),
+    "expired-cert": (
+        "ecdsa-sha2-nistp256-cert-v01@openssh.com AAAAKGVjZHNhLXNoYTItbmlzdHAyNTYtY2VydC12MDFAb3BlbnNzaC5jb20AAAAgEp6Q0QPlqbkpj6DngO26/IVZJm1pNCog0qFHIZsUHrQAAAAIbmlzdHAyNTYAAABBBOO6YIYRlsGuJmqK8SsH/xj/4FRwMWLN6JKMeGYKHU2Bb54BbJikIeFSP23xb9fdIGowwhSmD0kHDEZSZtnd8QcAAAAAAAAABQAAAAEAAAAIcnNhLWNhLTEAAAAIAAAABGRhdmUAAAAAaSzagAAAAABrDg4AAAAAAAAAAIIAAAAVcGVybWl0LVgxMS1mb3J3YXJkaW5nAAAAAAAAABdwZXJtaXQtYWdlbnQtZm9yd2FyZGluZwAAAAAAAAAWcGVybWl0LXBvcnQtZm9yd2FyZGluZwAAAAAAAAAKcGVybWl0LXB0eQAAAAAAAAAOcGVybWl0LXVzZXItcmMAAAAAAAAAAAAAARcAAAAHc3NoLXJzYQAAAAMBAAEAAAEBAL/EaB5Rm6ezV3cTI+d3Jgwk1iLRXt4ngx/QenmXsHL60MCWdeiwFy99TtAiHYUHhzCCu6V0ZTxcFJ4tAfTBphBCS0mKRzAqPCUyHa3MqtTGMRhjcaXJKXH2dgvvHrUrTlCtxpbKpDxyFaOwgU7Kxg+Hdi7CmOhniuNlPtHCYyd8MH519q3f7aTzfvBdwtsSLfcANRsXm0GoqV47RvXx9L5IKo87GM/cdhZeRD8AzGjU44PbNkVHP8zW+ezWUdzInk50gEc4iDkdN77i7C39Z8N/eTvtM//4xr+FBGRIdtad58E9c9eTqJStqC260KnyU8GJXM9/zYuskjTZO7nRS1cAAAEUAAAADHJzYS1zaGEyLTUxMgAAAQADvb8R6HzGzmAuCI2W4XQ+vO8RjGLIhSZkSqvr0LuN+wfvbjsYACN5KUMsC+cw9pzzdiLG634dM2yPVNaovf5kcsq++aWiLjXI3FwOxLrhyDqdBt/jmbl93xRW7Flif5s79/1sFi1Gy3yesvZICBvjqmnF98ykffmvmcyQJj/EJYTYNBFAJ/qT3fCvLBlECUjmJ9aWLEDblV9yRtRsK6hwcZERjgwQgbMFjRHoc9fdV4ZXsyvmHuDsf93r/tIPFIwJu4Pl+dvdkfvun9UBr9cKnUv4TB/SUxRKPLxvzSZXErQwReDDCILQJxoBAbc+sbgxuoTfaT+PEP6r4hSqVuqZ ec@test"),
+}
+
+
+def _ssh_str(field):
+    return struct.pack(">I", len(field)) + field
+
+
+def _constructed_cert(critical=b"", ca_type=b"ssh-ed25519",
+                      ca_fields=(b"\x07" * 32,), sig_alg=b"ssh-ed25519",
+                      cert_kind=1, principals=(b"erin",)):
+    blob = b"".join([
+        _ssh_str(b"ssh-xmss-cert-v01@openssh.com"),
+        _ssh_str(b"\x01" * 32),          # nonce
+        _ssh_str(b"\x06" * 64),          # XMSS subject key
+        struct.pack(">Q", 9),             # serial
+        struct.pack(">I", cert_kind),
+        _ssh_str(b"constructed-1"),       # key id
+        _ssh_str(b"".join(_ssh_str(p) for p in principals)),
+        struct.pack(">Q", 0),             # valid after: always
+        struct.pack(">Q", 2 ** 64 - 1),   # valid before: forever
+        _ssh_str(critical),
+        _ssh_str(b""),                    # extensions
+        _ssh_str(b""),                    # reserved
+        _ssh_str(b"".join(_ssh_str(f) for f in (ca_type,) + ca_fields)),
+        _ssh_str(_ssh_str(sig_alg) + _ssh_str(b"\x09" * 64)),
+    ])
+    return ("ssh-xmss-cert-v01@openssh.com "
+            + base64.b64encode(blob).decode() + " erin@test\n")
+
+
+class TestSshCertificates(unittest.TestCase):
+    def _assets(self, now="2026-12-28T03:00:00Z"):
+        text = "\n".join(_SSH_CERTS.values()) + "\n"
+        assets, _ = inventory_text(text, "certs.pub", now=now)
+        return {a["key_id"]: a for a in assets}
+
+    def test_real_ssh_keygen_certificates_match_dash_l(self):
+        a = self._assets()
+        self.assertEqual(set(a), {"user-cert-1", "host-cert-1",
+                                  "crit-1", "rsa-ca-1"})
+        user = a["user-cert-1"]
+        self.assertEqual((user["kind"], user["cert_type"],
+                          user["serial"], user["principals"]),
+                         ("ssh-certificate", "user", 42, ["alice", "bob"]))
+        self.assertEqual(user["subject_key_fingerprint_sha256"],
+                         "SHA256:dtRuSSVnDofjNQVBy+kA3kVZgKGYly4YwiGATgicEuw")
+        self.assertEqual(user["ca_fingerprint_sha256"],
+                         "SHA256:JJKiUF3vfvbGMgbbQTS4jEM/JrItvrhwsksw9yK6Djs")
+        self.assertEqual((user["not_valid_before"],
+                          user["not_valid_after"],
+                          user["validity_status"]),
+                         ("2026-12-20T00:00:00Z", "2027-12-20T00:00:00Z",
+                          "valid"))
+        host = a["host-cert-1"]
+        self.assertEqual((host["cert_type"], host["algorithm"],
+                          host["key_bits"], host["principals"]),
+                         ("host", "RSA", 2048, ["host.example.com"]))
+        # always:forever carries no validity bounds and no flag.
+        self.assertNotIn("not_valid_after", host)
+        self.assertNotIn("validity_status", host)
+        crit = a["crit-1"]
+        self.assertEqual(crit["critical_option_values"],
+                         {"force-command": "/bin/true",
+                          "source-address": "192.0.2.0/24"})
+        self.assertEqual(crit["extensions"],
+                         ["permit-X11-forwarding", "permit-agent-forwarding",
+                          "permit-port-forwarding", "permit-user-rc"])
+        self.assertEqual(crit["validity_status"], "expiring")
+        expired = a["rsa-ca-1"]
+        self.assertEqual((expired["signature_algorithm"],
+                          expired["validity_status"]),
+                         ("rsa-sha2-512", "expired"))
+        # Ed25519, ECDSA P-384 and RSA CA signatures all verify
+        # against the embedded CA key (internal consistency only).
+        self.assertEqual({c["signature_status"] for c in a.values()},
+                         {"verified"})
+
+    def test_tampered_principal_fails_signature(self):
+        line = _SSH_CERTS["user-cert"]
+        kind, blob_b64, _comment = line.split()
+        blob = base64.b64decode(blob_b64).replace(b"alice", b"alicf")
+        tampered = f"{kind} {base64.b64encode(blob).decode()} x\n"
+        assets, _ = inventory_text(tampered, "tampered.pub")
+        self.assertEqual(assets[0]["principals"], ["alicf", "bob"])
+        self.assertEqual(assets[0]["signature_status"], "invalid")
+
+    def test_malformed_and_unknown_critical_option(self):
+        truncated = _SSH_CERTS["user-cert"].rsplit(" ", 2)[0][:-40] + "\n"
+        assets, _ = inventory_text(truncated, "truncated.pub")
+        self.assertEqual(assets, [])
+        assets, _ = inventory_text(_constructed_cert(cert_kind=3), "x.pub")
+        self.assertEqual(assets, [])  # cert type must be user/host
+        critical = _ssh_str(b"x-custom") + _ssh_str(_ssh_str(b"v"))
+        assets, _ = inventory_text(
+            _constructed_cert(critical=critical), "x.pub")
+        self.assertEqual(assets[0]["unknown_critical_options"],
+                         ["x-custom"])
+
+    def test_pqc_subject_with_classical_ca_is_still_vulnerable(self):
+        assets, _ = inventory_text(_constructed_cert(), "xmss.pub")
+        cert = assets[0]
+        self.assertFalse(cert["subject_quantum_vulnerable"])
+        self.assertTrue(cert["ca_quantum_vulnerable"])
+        self.assertTrue(cert["quantum_vulnerable"])
+        assets, _ = inventory_text(_constructed_cert(
+            ca_type=b"ssh-xmss@openssh.com", ca_fields=(b"\x08" * 64,),
+            sig_alg=b"ssh-xmss@openssh.com"), "xmss.pub")
+        cert = assets[0]
+        self.assertFalse(cert["quantum_vulnerable"])
+        self.assertEqual(cert["signature_status"], "unverifiable_here")
+
+    def test_cert_authority_and_options_prefix_lines(self):
+        text = ("@cert-authority *.example.com " + _SSH_CERTS["host-cert"]
+                + "\ncert-authority,principals=\"alice\" "
+                + _SSH_CERTS["user-cert"] + "\n")
+        assets, _ = inventory_text(text, "known_hosts")
+        self.assertEqual([a["cert_type"] for a in assets],
+                         ["host", "user"])
+
 
 if __name__ == "__main__":
     unittest.main()
