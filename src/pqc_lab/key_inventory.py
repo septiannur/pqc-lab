@@ -22,22 +22,35 @@ so random binaries and private-key DER are never guessed at.
 
 Certificates also carry a SHA-256 fingerprint and subject/authority
 key identifiers, and ``link_chains`` matches each issuer to the
-inventoried certificates (self-issued / linked / orphan / ambiguous).
+inventoried certificates (self-issued / linked / orphan / ambiguous)
+and then verifies the certificate signature over the exact
+TBSCertificate DER against the issuer's public key where stdlib
+arithmetic allows it honestly: RSA PKCS#1 v1.5 and RSA-PSS, ECDSA on
+P-256/P-384/P-521/secp256k1, Ed25519 and DSA, all in pure Python
+(inventory/measurement only -- not constant-time, not a production
+verifier). A self-issued certificate whose signature verifies is
+upgraded to ``self_signed``; a linked one gains
+``signature_status: verified``. Ed448, ML-DSA, SLH-DSA and unknown
+signature algorithms are reported ``unverifiable_here``, never
+guessed, and a signature that does not verify is ``invalid`` even
+when name linkage linked it (a forged issuer name is exactly that).
 
-Honest scope: this reads algorithm identifiers, key sizes, names,
-validity bounds, dNSName SANs and key identifiers only. Expiry
-evaluation compares the extracted bounds with a supplied clock, and
-linkage is name/key-identifier matching -- neither validates
-certificate chains (no signature is verified, so self-issued is never
-reported as self-signed), checks revocation, or tells whether a key
-is actually in use; an unknown OID is reported as unknown, never
-guessed.
+Honest scope: a verified signature proves the issuer key signed
+these exact bytes; it is NOT chain validation. Trust anchors,
+basicConstraints/keyUsage, name constraints, policy and revocation
+are not checked, expiry is a separate clock comparison, and presence
+in a tree does not prove a key is in use. An unknown OID is reported
+as unknown, never guessed. Raw DER needed for verification is kept
+as an attribute on the asset dict, never serialized; copying an
+asset to a plain dict drops it and verification then honestly
+reports ``unverifiable_here``.
 """
 from __future__ import annotations
 
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import re
 import struct
@@ -84,16 +97,23 @@ _CURVES = {
 
 # Certificate signature-algorithm OIDs worth naming in an inventory.
 _SIGNATURE_ALGORITHMS = {
+    "1.2.840.113549.1.1.4": "md5WithRSAEncryption",
     "1.2.840.113549.1.1.5": "sha1WithRSAEncryption",
+    "1.2.840.113549.1.1.14": "sha224WithRSAEncryption",
     "1.2.840.113549.1.1.11": "sha256WithRSAEncryption",
     "1.2.840.113549.1.1.12": "sha384WithRSAEncryption",
     "1.2.840.113549.1.1.13": "sha512WithRSAEncryption",
     "1.2.840.113549.1.1.10": "RSASSA-PSS",
+    "1.2.840.10045.4.1": "ecdsa-with-SHA1",
+    "1.2.840.10045.4.3.1": "ecdsa-with-SHA224",
     "1.2.840.10045.4.3.2": "ecdsa-with-SHA256",
     "1.2.840.10045.4.3.3": "ecdsa-with-SHA384",
     "1.2.840.10045.4.3.4": "ecdsa-with-SHA512",
     "1.3.101.112": "Ed25519",
     "1.3.101.113": "Ed448",
+    "1.2.840.10040.4.3": "dsa-with-SHA1",
+    "2.16.840.1.101.3.4.3.1": "dsa-with-SHA224",
+    "2.16.840.1.101.3.4.3.2": "dsa-with-SHA256",
 }
 
 _SSH_TYPES: dict[str, tuple[str, bool]] = {
@@ -147,6 +167,28 @@ def _children(content: bytes) -> list[tuple[int, bytes]]:
         tag, value, offset = _read_tlv(content, offset)
         out.append((tag, value))
     return out
+
+
+def _child_spans(content: bytes) -> list[tuple[int, bytes, bytes]]:
+    """(tag, content, raw TLV bytes) per child; raw bytes are exact DER."""
+    out, offset = [], 0
+    while offset < len(content):
+        start = offset
+        tag, value, offset = _read_tlv(content, offset)
+        out.append((tag, value, content[start:offset]))
+    return out
+
+
+class _CertificateAsset(dict):
+    """Certificate asset dict carrying raw DER as attributes.
+
+    Attributes are not dict items, so JSON/CBOM serialization sees
+    only the inventory fields; verification needs the exact
+    TBSCertificate/signature/SPKI bytes.
+    """
+
+    __slots__ = ("_tbs_der", "_signature", "_signature_params",
+                 "_spki_der", "_inner_signature_oid")
 
 
 def _decode_oid(content: bytes) -> str:
@@ -419,13 +461,15 @@ def evaluate_validity(asset: dict, now, expiring_within_days: int = 30) -> dict:
 
 
 def _certificate_asset(der: bytes) -> dict:
-    tag, cert, _ = _read_tlv(der, 0)
+    tag, cert, cert_end = _read_tlv(der, 0)
     if tag != 0x30:
         raise ValueError("certificate is not a SEQUENCE")
-    parts = _children(cert)
+    spans = _child_spans(cert)
+    parts = [(t, c) for t, c, _raw in spans]
     if len(parts) != 3 or parts[0][0] != 0x30:
         raise ValueError("not an X.509 certificate")
     tbs = _children(parts[0][1])
+    tbs_spans = _child_spans(parts[0][1])
     idx = 1 if tbs and tbs[0][0] == 0xA0 else 0  # [0] version, optional
     # tbs: serial, signature, issuer, validity, subject, SPKI, ...
     if len(tbs) < idx + 6:
@@ -433,8 +477,22 @@ def _certificate_asset(der: bytes) -> dict:
     spki = tbs[idx + 5]
     if spki[0] != 0x30:
         raise ValueError("certificate without SPKI")
-    asset = _algorithm_of(spki[1])
+    asset = _CertificateAsset(_algorithm_of(spki[1]))
     asset["kind"] = "certificate"
+    asset._tbs_der = spans[0][2]
+    asset._spki_der = tbs_spans[idx + 5][2]
+    # signatureValue BIT STRING: unused-bits byte must be 0 for a
+    # signature; anything else is kept and reported invalid later.
+    sig_value = parts[2][1] if parts[2][0] == 0x03 else b""
+    asset._signature = sig_value[1:] if sig_value[:1] == b"\x00" else None
+    asset._signature_params = None
+    asset._inner_signature_oid = None
+    try:  # tbs.signature must equal the outer signatureAlgorithm
+        inner = _children(tbs[idx + 1][1]) if tbs[idx + 1][0] == 0x30 else []
+        if inner and inner[0][0] == 0x06:
+            asset._inner_signature_oid = _decode_oid(inner[0][1])
+    except ValueError:
+        pass
     asset["fingerprint_sha256"] = hashlib.sha256(der).hexdigest()
     for field, pos in (("issuer", idx + 2), ("subject", idx + 4)):
         if tbs[pos][0] == 0x30:
@@ -460,9 +518,12 @@ def _certificate_asset(der: bytes) -> dict:
         asset["subject_key_identifier"] = ski
     if aki:
         asset["authority_key_identifier"] = aki
-    sig_parts = _children(parts[1][1]) if parts[1][0] == 0x30 else []
+    sig_spans = _child_spans(parts[1][1]) if parts[1][0] == 0x30 else []
+    sig_parts = [(t, c) for t, c, _raw in sig_spans]
     if sig_parts and sig_parts[0][0] == 0x06:
         sig_oid = _decode_oid(sig_parts[0][1])
+        if len(sig_spans) > 1:
+            asset._signature_params = sig_spans[1][2]
         asset["signature_algorithm"] = _SIGNATURE_ALGORITHMS.get(
             sig_oid, _ALGORITHMS.get(sig_oid, (sig_oid,))[0])
         asset["signature_oid"] = sig_oid
@@ -498,23 +559,552 @@ def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
     return asset
 
 
+# --- certificate signature verification (pure Python, stdlib only) -----
+# Inventory/measurement only: affine EC/Edwards arithmetic here is not
+# constant-time and must not be used as a production verifier.
+_HASH_OIDS = {
+    "1.2.840.113549.2.5": "md5", "1.3.14.3.2.26": "sha1",
+    "2.16.840.1.101.3.4.2.4": "sha224", "2.16.840.1.101.3.4.2.1": "sha256",
+    "2.16.840.1.101.3.4.2.2": "sha384", "2.16.840.1.101.3.4.2.3": "sha512",
+}
+# signature OID -> (kind, hash name or None)
+_SIGNATURE_KINDS = {
+    "1.2.840.113549.1.1.4": ("rsa-pkcs1", "md5"),
+    "1.2.840.113549.1.1.5": ("rsa-pkcs1", "sha1"),
+    "1.2.840.113549.1.1.14": ("rsa-pkcs1", "sha224"),
+    "1.2.840.113549.1.1.11": ("rsa-pkcs1", "sha256"),
+    "1.2.840.113549.1.1.12": ("rsa-pkcs1", "sha384"),
+    "1.2.840.113549.1.1.13": ("rsa-pkcs1", "sha512"),
+    "1.2.840.113549.1.1.10": ("rsa-pss", None),
+    "1.2.840.10045.4.1": ("ecdsa", "sha1"),
+    "1.2.840.10045.4.3.1": ("ecdsa", "sha224"),
+    "1.2.840.10045.4.3.2": ("ecdsa", "sha256"),
+    "1.2.840.10045.4.3.3": ("ecdsa", "sha384"),
+    "1.2.840.10045.4.3.4": ("ecdsa", "sha512"),
+    "1.2.840.10040.4.3": ("dsa", "sha1"),
+    "2.16.840.1.101.3.4.3.1": ("dsa", "sha224"),
+    "2.16.840.1.101.3.4.3.2": ("dsa", "sha256"),
+    "1.3.101.112": ("ed25519", None),
+}
+_DIGEST_INFO_PREFIX = {
+    "md5": bytes.fromhex("3020300c06082a864886f70d020505000410"),
+    "sha1": bytes.fromhex("3021300906052b0e03021a05000414"),
+    "sha224": bytes.fromhex("302d300d06096086480165030402040500041c"),
+    "sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
+    "sha384": bytes.fromhex("3041300d060960864801650304020205000430"),
+    "sha512": bytes.fromhex("3051300d060960864801650304020305000440"),
+}
+# curve OID -> (p, a, b, gx, gy, n)
+_CURVE_PARAMS = {
+    "1.2.840.10045.3.1.7": (  # P-256
+        0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff,
+        0xffffffff00000001000000000000000000000000fffffffffffffffffffffffc,
+        0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b,
+        0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+        0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
+        0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551),
+    "1.3.132.0.34": (  # P-384
+        0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff,
+        0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000fffffffc,
+        0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef,
+        0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7,
+        0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f,
+        0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973),
+    "1.3.132.0.35": (  # P-521
+        (1 << 521) - 1, (1 << 521) - 4,
+        0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00,
+        0x00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66,
+        0x011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650,
+        0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409),
+    "1.3.132.0.10": (  # secp256k1
+        0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f, 0, 7,
+        0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,
+        0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8,
+        0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141),
+}
+
+
+def _int(content: bytes) -> int:
+    if not content:
+        raise ValueError("empty INTEGER")
+    return int.from_bytes(content, "big", signed=True)
+
+
+def _issuer_key(spki_der: bytes) -> tuple[str, tuple]:
+    """(kind, key tuple) from an issuer SPKI DER, or raise ValueError.
+
+    Kinds: rsa (n, e), ec (curve_oid, x, y), ed25519 (bytes),
+    dsa (p, q, g, y). Anything else raises -- the caller reports it
+    unverifiable here rather than guessing.
+    """
+    tag, content, end = _read_tlv(spki_der, 0)
+    if tag != 0x30 or end != len(spki_der):
+        raise ValueError("issuer SPKI is not one SEQUENCE")
+    parts = _children(content)
+    if len(parts) != 2 or parts[0][0] != 0x30 or parts[1][0] != 0x03:
+        raise ValueError("malformed issuer SPKI")
+    alg = _children(parts[0][1])
+    if not alg or alg[0][0] != 0x06:
+        raise ValueError("issuer SPKI without algorithm OID")
+    oid = _decode_oid(alg[0][1])
+    params = alg[1] if len(alg) > 1 else None
+    bit_string = parts[1][1]
+    if not bit_string or bit_string[0] != 0:
+        raise ValueError("issuer public key BIT STRING has unused bits")
+    key_bytes = bit_string[1:]
+    if oid in ("1.2.840.113549.1.1.1", "1.2.840.113549.1.1.10"):
+        k_tag, seq, k_end = _read_tlv(key_bytes, 0)
+        ints = _children(seq) if k_tag == 0x30 else []
+        if k_end != len(key_bytes) or len(ints) != 2:
+            raise ValueError("malformed RSA public key")
+        n, e = _int(ints[0][1]), _int(ints[1][1])
+        if n <= 0 or e < 3 or e % 2 == 0:
+            raise ValueError("implausible RSA public key")
+        return "rsa", (n, e)
+    if oid == "1.2.840.10045.2.1":
+        if params is None or params[0] != 0x06:
+            raise ValueError("EC key without named-curve OID "
+                             "(explicit parameters unverifiable here)")
+        curve_oid = _decode_oid(params[1])
+        if curve_oid not in _CURVE_PARAMS:
+            raise ValueError(f"EC curve {curve_oid} unverifiable here")
+        p, a, b, _gx, _gy, _n = _CURVE_PARAMS[curve_oid]
+        size = (p.bit_length() + 7) // 8
+        if len(key_bytes) == 2 * size + 1 and key_bytes[0] == 0x04:
+            x = int.from_bytes(key_bytes[1:1 + size], "big")
+            y = int.from_bytes(key_bytes[1 + size:], "big")
+        elif len(key_bytes) == size + 1 and key_bytes[0] in (0x02, 0x03):
+            x = int.from_bytes(key_bytes[1:], "big")
+            alpha = (pow(x, 3, p) + a * x + b) % p
+            y = pow(alpha, (p + 1) // 4, p)  # all supported p % 4 == 3
+            if pow(y, 2, p) != alpha:
+                raise ValueError("compressed EC point not on curve")
+            if (y & 1) != (key_bytes[0] & 1):
+                y = p - y
+        else:
+            raise ValueError("malformed EC public point")
+        if not (0 <= x < p and 0 <= y < p
+                and (y * y - x * x * x - a * x - b) % p == 0):
+            raise ValueError("EC public point not on curve")
+        return "ec", (curve_oid, x, y)
+    if oid == "1.3.101.112":
+        if len(key_bytes) != 32:
+            raise ValueError("malformed Ed25519 public key")
+        return "ed25519", (key_bytes,)
+    if oid == "1.2.840.10040.4.1":
+        if params is None or params[0] != 0x30:
+            raise ValueError("DSA key without parameters")
+        ints = _children(params[1])
+        k_tag, y_content, k_end = _read_tlv(key_bytes, 0)
+        if len(ints) != 3 or k_tag != 0x02 or k_end != len(key_bytes):
+            raise ValueError("malformed DSA public key")
+        p_, q, g = (_int(i[1]) for i in ints)
+        y = _int(y_content)
+        if min(p_, q, g, y) <= 0:
+            raise ValueError("implausible DSA public key")
+        return "dsa", (p_, q, g, y)
+    raise ValueError(f"issuer key algorithm {oid} unverifiable here")
+
+
+def _hash_int(name: str, data: bytes, order_bits: int) -> int:
+    digest = hashlib.new(name, data).digest()
+    value = int.from_bytes(digest, "big")
+    excess = len(digest) * 8 - order_bits
+    return value >> excess if excess > 0 else value
+
+
+def _verify_rsa_pkcs1(n: int, e: int, hash_name: str,
+                      tbs: bytes, signature: bytes) -> bool:
+    k = (n.bit_length() + 7) // 8
+    if len(signature) != k:
+        return False
+    sig_int = int.from_bytes(signature, "big")
+    if sig_int >= n:
+        return False
+    encoded = pow(sig_int, e, n).to_bytes(k, "big")
+    digest_info = _DIGEST_INFO_PREFIX[hash_name] + hashlib.new(
+        hash_name, tbs).digest()
+    if k < len(digest_info) + 11:
+        return False
+    expected = (b"\x00\x01" + b"\xff" * (k - len(digest_info) - 3)
+                + b"\x00" + digest_info)
+    return hmac.compare_digest(encoded, expected)
+
+
+def _mgf1(seed: bytes, length: int, hash_name: str) -> bytes:
+    out, counter = b"", 0
+    while len(out) < length:
+        out += hashlib.new(
+            hash_name, seed + counter.to_bytes(4, "big")).digest()
+        counter += 1
+    return out[:length]
+
+
+def _pss_params(params_der: bytes | None) -> tuple[str, str, int]:
+    """(hash, mgf1 hash, salt length) from RSASSA-PSS-params DER."""
+    hash_name, mgf_hash, salt_len = "sha1", "sha1", 20  # RFC 4055 defaults
+    if params_der is None:
+        return hash_name, mgf_hash, salt_len
+    tag, content, end = _read_tlv(params_der, 0)
+    if tag != 0x30 or end != len(params_der):
+        raise ValueError("malformed RSASSA-PSS parameters")
+    for field_tag, field in _children(content):
+        inner = _children(field)
+        if not inner:
+            raise ValueError("malformed RSASSA-PSS parameter field")
+        if field_tag == 0xA0:  # [0] hashAlgorithm
+            alg = _children(inner[0][1])
+            hash_name = _HASH_OIDS[_decode_oid(alg[0][1])]
+        elif field_tag == 0xA1:  # [1] maskGenAlgorithm (MGF1 only)
+            alg = _children(inner[0][1])
+            if _decode_oid(alg[0][1]) != "1.2.840.113549.1.1.8":
+                raise ValueError("PSS mask generation is not MGF1")
+            mgf_alg = _children(alg[1][1])
+            mgf_hash = _HASH_OIDS[_decode_oid(mgf_alg[0][1])]
+        elif field_tag == 0xA2:  # [2] saltLength
+            salt_len = _int(inner[0][1])
+            if salt_len < 0:
+                raise ValueError("negative PSS salt length")
+        elif field_tag == 0xA3:  # [3] trailerField, must be 1
+            if _int(inner[0][1]) != 1:
+                raise ValueError("PSS trailerField is not 1")
+        else:
+            raise ValueError("unknown RSASSA-PSS parameter field")
+    return hash_name, mgf_hash, salt_len
+
+
+def _verify_rsa_pss(n: int, e: int, params_der: bytes | None,
+                    tbs: bytes, signature: bytes) -> bool:
+    hash_name, mgf_hash, salt_len = _pss_params(params_der)
+    hash_len = hashlib.new(hash_name).digest_size
+    em_bits = n.bit_length() - 1
+    em_len = (em_bits + 7) // 8
+    if len(signature) != (n.bit_length() + 7) // 8:
+        return False
+    sig_int = int.from_bytes(signature, "big")
+    if sig_int >= n or em_len < hash_len + salt_len + 2:
+        return False
+    encoded = pow(sig_int, e, n).to_bytes(em_len, "big")
+    if encoded[-1] != 0xBC:
+        return False
+    masked_db = encoded[:em_len - hash_len - 1]
+    stored_hash = encoded[em_len - hash_len - 1:-1]
+    top_bits = 8 * em_len - em_bits
+    if masked_db[0] >> (8 - top_bits):
+        return False
+    db = bytearray(a ^ b for a, b in zip(
+        masked_db, _mgf1(stored_hash, len(masked_db), mgf_hash)))
+    db[0] &= 0xFF >> top_bits
+    ps_len = em_len - hash_len - salt_len - 2
+    if any(db[:ps_len]) or db[ps_len] != 0x01:
+        return False
+    salt = bytes(db[ps_len + 1:])
+    if len(salt) != salt_len:
+        return False
+    computed = hashlib.new(
+        hash_name, b"\x00" * 8
+        + hashlib.new(hash_name, tbs).digest() + salt).digest()
+    return hmac.compare_digest(computed, stored_hash)
+
+
+def _ec_add(p: int, a: int, point1, point2):
+    if point1 is None:
+        return point2
+    if point2 is None:
+        return point1
+    x1, y1 = point1
+    x2, y2 = point2
+    if x1 == x2 and (y1 + y2) % p == 0:
+        return None
+    if point1 == point2:
+        slope = (3 * x1 * x1 + a) * pow(2 * y1, -1, p) % p
+    else:
+        slope = (y2 - y1) * pow(x2 - x1, -1, p) % p
+    x3 = (slope * slope - x1 - x2) % p
+    return x3, (slope * (x1 - x3) - y1) % p
+
+
+def _ec_mul(p: int, a: int, scalar: int, point):
+    result, addend = None, point
+    while scalar:
+        if scalar & 1:
+            result = _ec_add(p, a, result, addend)
+        addend = _ec_add(p, a, addend, addend)
+        scalar >>= 1
+    return result
+
+
+def _verify_ecdsa(key: tuple, hash_name: str,
+                  tbs: bytes, signature: bytes) -> bool:
+    curve_oid, qx, qy = key
+    p, a, _b, gx, gy, n = _CURVE_PARAMS[curve_oid]
+    tag, content, end = _read_tlv(signature, 0)
+    if tag != 0x30 or end != len(signature):
+        return False
+    ints = _children(content)
+    if len(ints) != 2 or any(t != 0x02 for t, _c in ints):
+        return False
+    r, s = _int(ints[0][1]), _int(ints[1][1])
+    if not (1 <= r < n and 1 <= s < n):
+        return False
+    z = _hash_int(hash_name, tbs, n.bit_length())
+    w = pow(s, -1, n)
+    point = _ec_add(p, a, _ec_mul(p, a, z * w % n, (gx, gy)),
+                    _ec_mul(p, a, r * w % n, (qx, qy)))
+    return point is not None and point[0] % n == r
+
+
+_ED_Q = 2 ** 255 - 19
+_ED_D = (-121665 * pow(121666, -1, _ED_Q)) % _ED_Q
+_ED_L = 2 ** 252 + 27742317777372353535851937790883648493
+
+
+def _ed_decode(data: bytes):
+    if len(data) != 32:
+        raise ValueError("Ed25519 point is not 32 bytes")
+    y = int.from_bytes(data, "little") & ((1 << 255) - 1)
+    sign = data[31] >> 7
+    if y >= _ED_Q:
+        raise ValueError("Ed25519 y coordinate out of range")
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, -1, _ED_Q) % _ED_Q
+    x = pow(xx, (_ED_Q + 3) // 8, _ED_Q)
+    if (x * x - xx) % _ED_Q:
+        x = x * pow(2, (_ED_Q - 1) // 4, _ED_Q) % _ED_Q
+    if (x * x - xx) % _ED_Q or (x == 0 and sign):
+        raise ValueError("Ed25519 point not on curve")
+    if (x & 1) != sign:
+        x = _ED_Q - x
+    return x, y
+
+
+def _ed_add(point1, point2):
+    x1, y1 = point1
+    x2, y2 = point2
+    common = _ED_D * x1 * x2 * y1 * y2 % _ED_Q
+    return ((x1 * y2 + x2 * y1) * pow(1 + common, -1, _ED_Q) % _ED_Q,
+            (y1 * y2 + x1 * x2) * pow(1 - common, -1, _ED_Q) % _ED_Q)
+
+
+def _ed_mul(scalar: int, point):
+    result, addend = (0, 1), point
+    while scalar:
+        if scalar & 1:
+            result = _ed_add(result, addend)
+        addend = _ed_add(addend, addend)
+        scalar >>= 1
+    return result
+
+
+def _verify_ed25519(public_key: bytes, tbs: bytes,
+                    signature: bytes) -> bool:
+    if len(signature) != 64:
+        return False
+    r_bytes, s = signature[:32], int.from_bytes(signature[32:], "little")
+    if s >= _ED_L:
+        return False
+    try:
+        point_a = _ed_decode(public_key)
+        point_r = _ed_decode(r_bytes)
+    except ValueError:
+        return False
+    # Reject small-order A/R (cofactorless equation [S]B = R + [k]A).
+    if _ed_mul(8, point_a) == (0, 1) or _ed_mul(8, point_r) == (0, 1):
+        return False
+    # Canonical compressed base point (RFC 8032 section 5.1).
+    base = _ed_decode(bytes.fromhex(
+        "5866666666666666666666666666666666666666666666666666666666666666"))
+    k = int.from_bytes(hashlib.sha512(
+        r_bytes + public_key + tbs).digest(), "little")
+    return _ed_mul(s, base) == _ed_add(point_r, _ed_mul(k, point_a))
+
+
+def _verify_dsa(key: tuple, hash_name: str,
+                tbs: bytes, signature: bytes) -> bool:
+    p_, q, g, y = key
+    tag, content, end = _read_tlv(signature, 0)
+    if tag != 0x30 or end != len(signature):
+        return False
+    ints = _children(content)
+    if len(ints) != 2 or any(t != 0x02 for t, _c in ints):
+        return False
+    r, s = _int(ints[0][1]), _int(ints[1][1])
+    if not (1 <= r < q and 1 <= s < q):
+        return False
+    z = _hash_int(hash_name, tbs, q.bit_length())
+    w = pow(s, -1, q)
+    v = (pow(g, z * w % q, p_) * pow(y, r * w % q, p_) % p_) % q
+    return v == r
+
+
+def verify_certificate_signature(cert: dict,
+                                 issuer_spki_der: bytes) -> tuple[str, str]:
+    """Verify one certificate asset's signature under an issuer SPKI.
+
+    Returns (status, note): ``verified``, ``invalid`` (signature,
+    encoding or key-type mismatch -- it does not verify), or
+    ``unverifiable_here`` (algorithm/parameters this stdlib-only
+    module does not implement, e.g. Ed448 or ML-DSA). A verified
+    signature proves the issuer key signed the exact TBSCertificate;
+    it is not chain/trust validation.
+    """
+    tbs = getattr(cert, "_tbs_der", None)
+    signature = getattr(cert, "_signature", None)
+    sig_oid = cert.get("signature_oid")
+    if tbs is None or not sig_oid:
+        return ("unverifiable_here",
+                "raw certificate DER not retained (copied asset?)")
+    if getattr(cert, "_inner_signature_oid", None) not in (None, sig_oid):
+        return ("invalid",
+                "TBSCertificate signature algorithm differs from outer "
+                "signatureAlgorithm (RFC 5280 requires equality)")
+    if signature is None:
+        return ("invalid",
+                "signatureValue BIT STRING missing or has unused bits")
+    kind_hash = _SIGNATURE_KINDS.get(sig_oid)
+    if kind_hash is None:
+        return ("unverifiable_here",
+                f"signature algorithm {cert.get('signature_algorithm', sig_oid)} "
+                "not implemented in this stdlib-only module")
+    kind, hash_name = kind_hash
+    params = getattr(cert, "_signature_params", None)
+    if kind in ("ecdsa", "ed25519", "dsa") and params is not None:
+        return ("invalid",
+                f"{kind} signatureAlgorithm parameters must be absent")
+    if kind == "rsa-pkcs1" and params not in (None, b"\x05\x00"):
+        return ("invalid",
+                "RSA PKCS#1 v1.5 signatureAlgorithm parameters must be NULL")
+    try:
+        key_kind, key = _issuer_key(issuer_spki_der)
+    except (ValueError, IndexError, KeyError) as exc:
+        return "unverifiable_here", str(exc)
+    expected_key = {"rsa-pkcs1": "rsa", "rsa-pss": "rsa", "ecdsa": "ec",
+                    "ed25519": "ed25519", "dsa": "dsa"}[kind]
+    if key_kind != expected_key:
+        return ("invalid",
+                f"signature is {kind} but issuer key is {key_kind}")
+    try:
+        if kind == "rsa-pkcs1":
+            ok = _verify_rsa_pkcs1(key[0], key[1], hash_name, tbs, signature)
+        elif kind == "rsa-pss":
+            ok = _verify_rsa_pss(key[0], key[1], params, tbs, signature)
+        elif kind == "ecdsa":
+            ok = _verify_ecdsa(key, hash_name, tbs, signature)
+        elif kind == "ed25519":
+            ok = _verify_ed25519(key[0], tbs, signature)
+        else:
+            ok = _verify_dsa(key, hash_name, tbs, signature)
+    except (ValueError, IndexError, KeyError) as exc:
+        return "unverifiable_here", str(exc)
+    if ok:
+        return "verified", f"{kind} signature verifies under issuer key"
+    return "invalid", f"{kind} signature does not verify under issuer key"
+
+
+def verify_signatures(assets: list[dict]) -> list[dict]:
+    """Annotate certificates with ``signature_status`` after linkage.
+
+    Uses ``chain_status`` from :func:`link_chains`: self-issued and
+    linked certificates verify against their identified issuer (a
+    verified self-issued certificate becomes ``self_signed``);
+    ambiguous issuers are tried all -- exactly one verifying resolves
+    the ambiguity cryptographically, all-invalid is ``invalid``;
+    orphan/unknown certificates are ``not_checked`` (no issuer key in
+    this inventory to check against).
+    """
+    certs = [a for a in assets if a.get("kind") == "certificate"]
+    by_fingerprint = {}
+    for cert in certs:
+        if cert.get("fingerprint_sha256"):
+            by_fingerprint.setdefault(cert["fingerprint_sha256"], cert)
+    for cert in certs:
+        cert.pop("signature_status", None)
+        cert.pop("signature_note", None)
+        status = cert.get("chain_status")
+        if status in ("self_issued", "linked", "self_signed"):
+            issuer = by_fingerprint.get(
+                cert.get("issuer_fingerprint_sha256"))
+            if issuer is None or getattr(issuer, "_spki_der", None) is None:
+                cert["signature_status"] = "unverifiable_here"
+                cert["signature_note"] = (
+                    "issuer public key DER not retained (copied asset?)")
+                continue
+            result, note = verify_certificate_signature(
+                cert, issuer._spki_der)
+            cert["signature_status"] = result
+            cert["signature_note"] = note
+            if result == "verified" and status == "self_issued":
+                cert["chain_status"] = "self_signed"
+        elif status == "ambiguous":
+            results = []
+            for fingerprint in cert.get(
+                    "issuer_candidate_fingerprints", []):
+                candidate = by_fingerprint.get(fingerprint)
+                if candidate is None or getattr(
+                        candidate, "_spki_der", None) is None:
+                    results.append((fingerprint, "unverifiable_here",
+                                    "candidate key DER not retained"))
+                    continue
+                result, note = verify_certificate_signature(
+                    cert, candidate._spki_der)
+                results.append((fingerprint, result, note))
+            verified = [r for r in results if r[1] == "verified"]
+            if len(verified) == 1:
+                fingerprint = verified[0][0]
+                cert["issuer_fingerprint_sha256"] = fingerprint
+                cert.pop("issuer_candidate_fingerprints", None)
+                cert["chain_status"] = (
+                    "self_signed"
+                    if fingerprint == cert.get("fingerprint_sha256")
+                    else "linked")
+                cert["signature_status"] = "verified"
+                cert["signature_note"] = (
+                    "ambiguous issuer name resolved by signature: "
+                    "exactly one candidate key verifies")
+            elif len(verified) > 1:
+                cert["signature_status"] = "verified"
+                cert["signature_note"] = (
+                    f"{len(verified)} candidate issuer keys verify; "
+                    "issuer remains ambiguous")
+            elif results and all(r[1] == "invalid" for r in results):
+                cert["signature_status"] = "invalid"
+                cert["signature_note"] = (
+                    "signature verifies under no candidate issuer key")
+            else:
+                cert["signature_status"] = "unverifiable_here"
+                cert["signature_note"] = (
+                    "signature verifies under no candidate issuer key "
+                    "and at least one candidate is unverifiable here")
+        else:
+            cert["signature_status"] = "not_checked"
+            cert["signature_note"] = (
+                "issuer certificate not in this inventory"
+                if status == "orphan" else
+                "issuer name not extracted; nothing to check against")
+    return assets
+
+
 def link_chains(assets: list[dict]) -> list[dict]:
     """Annotate certificates with issuer linkage within this inventory.
 
     Matching is by rendered issuer name == subject name, disambiguated
-    by authority/subject key identifiers when present. This is linkage,
-    NOT chain validation: no signature is verified, so a name match is
-    labelled ``self_issued`` (subject == issuer), never "self-signed".
-    Statuses: ``self_issued``, ``linked`` (unique issuer cert present,
-    ``issuer_fingerprint_sha256`` set), ``orphan`` (issuer cert absent;
-    ``chain_note`` says when the name is present but the AKI matches no
-    inventoried key, i.e. a rekeyed issuer), ``ambiguous`` (several
-    distinct certs share the issuer name and no AKI picks one;
+    by authority/subject key identifiers when present, then
+    :func:`verify_signatures` checks the signature against the
+    identified issuer key. Statuses: ``self_signed`` (self-issued and
+    signature verified), ``self_issued`` (subject == issuer but the
+    signature is invalid or unverifiable here -- never upgraded on a
+    name match alone), ``linked`` (unique issuer cert present,
+    ``issuer_fingerprint_sha256`` set; see ``signature_status``),
+    ``orphan`` (issuer cert absent; ``chain_note`` says when the name
+    is present but the AKI matches no inventoried key, i.e. a rekeyed
+    issuer), ``ambiguous`` (several distinct certs share the issuer
+    name and neither AKI nor signature picks one;
     ``issuer_candidate_fingerprints`` listed), ``unknown`` (no issuer
     name extracted). Duplicate copies of one certificate (same
     fingerprint) are one identity. ``chain_depth`` counts hops to a
-    self-issued cert (0 for itself); it is absent for orphan/ambiguous/
-    unknown and for cycles, which never reach a self-issued cert.
+    self-issued/self-signed cert (0 for itself); it is absent for
+    orphan/ambiguous/unknown and for cycles. This is still NOT chain
+    validation: no trust anchor, basicConstraints, policy or
+    revocation check is made.
     """
     certs = [a for a in assets if a.get("kind") == "certificate"]
     by_subject: dict[str, dict[str, dict]] = {}
@@ -525,7 +1115,8 @@ def link_chains(assets: list[dict]) -> list[dict]:
     for cert in certs:
         for field in ("chain_status", "chain_note", "chain_depth",
                       "issuer_fingerprint_sha256",
-                      "issuer_candidate_fingerprints"):
+                      "issuer_candidate_fingerprints",
+                      "signature_status", "signature_note"):
             cert.pop(field, None)
         issuer = cert.get("issuer")
         if not issuer:
@@ -563,10 +1154,12 @@ def link_chains(assets: list[dict]) -> list[dict]:
                 "self_issued"
                 if parent.get("fingerprint_sha256")
                 == cert.get("fingerprint_sha256") else "linked")
+    verify_signatures(assets)
     by_fingerprint = {c["fingerprint_sha256"]: c for c in certs
                       if c.get("fingerprint_sha256")}
     for cert in certs:
-        if cert["chain_status"] not in ("self_issued", "linked"):
+        if cert["chain_status"] not in (
+                "self_issued", "self_signed", "linked"):
             continue
         depth, seen, node = 0, set(), cert
         while node["chain_status"] == "linked":
@@ -708,6 +1301,21 @@ def inventory(root: str | Path, now=None,
                     "certificates_self_issued": sum(
                         1 for a in assets
                         if a.get("chain_status") == "self_issued"),
+                    "certificates_self_signed": sum(
+                        1 for a in assets
+                        if a.get("chain_status") == "self_signed"),
+                    "certificates_signature_verified": sum(
+                        1 for a in assets
+                        if a.get("signature_status") == "verified"),
+                    "certificates_signature_invalid": sum(
+                        1 for a in assets
+                        if a.get("signature_status") == "invalid"),
+                    "certificates_signature_unverifiable": sum(
+                        1 for a in assets
+                        if a.get("signature_status") == "unverifiable_here"),
+                    "certificates_signature_not_checked": sum(
+                        1 for a in assets
+                        if a.get("signature_status") == "not_checked"),
                     "certificates_linked": sum(
                         1 for a in assets
                         if a.get("chain_status") == "linked"),
@@ -717,13 +1325,16 @@ def inventory(root: str | Path, now=None,
                     "certificates_ambiguous_issuer": sum(
                         1 for a in assets
                         if a.get("chain_status") == "ambiguous")},
-        "caveat": "Algorithm/name/validity/SAN inventory only: expiry "
-                  "is evaluated against evaluated_at and issuer linkage "
-                  "is by name/key-identifier match within this inventory "
-                  "(self_issued is not signature-verified self-signed); "
-                  "there is no chain validation or revocation check, "
-                  "and presence "
-                  "in a tree does not prove a key is in use. "
+        "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
+                  "evaluated against evaluated_at, issuer linkage is by "
+                  "name/key-identifier match within this inventory, and "
+                  "signatures are verified in pure Python where stdlib "
+                  "allows (RSA/ECDSA/Ed25519/DSA; self_signed means the "
+                  "signature verified, self_issued means it did not or "
+                  "could not be checked here). A verified signature is "
+                  "not chain validation: no trust anchor, "
+                  "basicConstraints, policy or revocation check, and "
+                  "presence in a tree does not prove a key is in use. "
                   "Private-key blocks are counted, never parsed.",
     }
 
@@ -759,8 +1370,9 @@ def main(argv: list[str] | None = None) -> int:
             asset["quantum_vulnerable"]]
         validity = asset.get("validity_status", "")
         chain = asset.get("chain_status", "")
+        signature = asset.get("signature_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
-              f"{validity:14} {chain:12} {asset['file']}")
+              f"{validity:14} {chain:12} {signature:18} {asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 

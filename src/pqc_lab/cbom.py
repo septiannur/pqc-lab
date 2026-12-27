@@ -145,7 +145,8 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
         for field in ("oid", "ssh_type", "curve", "key_bits",
                       "public_key_bytes", "signature_algorithm",
                       "signature_oid", "subject", "issuer",
-                      "not_valid_before", "not_valid_after"):
+                      "not_valid_before", "not_valid_after",
+                      "chain_status", "signature_status"):
             if field in asset:
                 properties.append({"name": f"pqc-lab:{field.replace('_', '-')}",
                                    "value": str(asset[field])})
