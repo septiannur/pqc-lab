@@ -3,6 +3,59 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-28 — Iteration 33: CA constraints (backlog #36)
+- Hypothesis: basicConstraints/keyUsage extraction with
+  present/absent/malformed honesty, assessed only on a distinct
+  signature-verified issuer, flags non-CA and keyUsage-restricted
+  issuers and pathLen exceedance that signature verification alone
+  (iteration 32) passes, without claiming path validation.
+- Metric: extension values match `openssl x509 -text`; issuer flags
+  match `openssl verify` on leaf-as-issuer, keyUsage-without-
+  keyCertSign, pathlen and v1-issuer sets; malformed/duplicate/
+  non-DER encodings rejected as malformed, never guessed; CBOM
+  validates against the pinned official schema; full suite passes.
+- Evaluation: 2026-12-28, same run (deep mode).
+- Result: PASS — suite 96/96 (was 93). Certificates gain
+  `basic_constraints_status`/`is_ca`/`path_len_constraint`/
+  `basic_constraints_critical`, `key_usage_status`/`key_usage` (all
+  nine named bits, unknown bits named as such)/
+  `key_usage_critical`, and `constraint_notes` (duplicate extension,
+  pathLen without cA kept as encoded, empty keyUsage,
+  encipher/decipher-only without keyAgreement). Strict DER checks:
+  BOOLEAN 0x00/0xFF only, pathLen non-negative minimal INTEGER,
+  keyUsage padding zero and no trailing zero bits, exact extension
+  structure. `link_chains` adds `issuer_constraint_status`
+  (satisfied/violated/unknown/not_checked) + issues: only a distinct
+  issuer whose signature verified is assessed, absent keyUsage
+  restricts nothing, absent/malformed basicConstraints is unknown
+  (never assumed CA), a definite violation outranks unknown, and
+  self-issued certificates are not flagged for issuing themselves.
+  `path_len_exceeded` compares pathLenConstraint with the deepest
+  inventoried chain of non-self-issued intermediate certificates
+  below the CA (the deepest certificate is a target and does not
+  count). Real-asset run
+  (`research/2026-12-28-ca-constraints-real.json`, 14 throwaway
+  OpenSSL 3.0 EC certs, keys deleted): 5 CA / 7 not-CA / 2
+  basicConstraints-absent, 2 issuer-constraint violated, 1 unknown,
+  2 pathLen exceeded — matching `openssl verify` exactly (leaf and
+  sub-CA-as-target OK; deepleaf error 25 path-length at the
+  pathlen:0 intermediate and the pathlen:1 root; victim of a
+  CA:false issuer errors 79+32; victim of a CA:true issuer whose
+  keyUsage lacks keyCertSign error 32; v1 no-extension issuer
+  reported unknown where openssl accepts it only as a trust
+  anchor; empty basicConstraints SEQUENCE reads CA:false and all
+  nine keyUsage bits decode, both as openssl prints them). CBOM of
+  the set is VALID against the pinned official CycloneDX 1.6 schema
+  and a corrupted copy is rejected; constraint fields ride as
+  `pqc-lab:` properties. Honest limits: two extensions only — no
+  trust anchor, name constraints, policy, EKU or revocation check,
+  so satisfied is not "valid chain"; pathLen is evaluated over the
+  inventoried verified-edge graph, so a deeper chain outside the
+  tree can exceed a constraint this inventory reports within;
+  OpenSSH certificates remain invisible (backlog #37).
+- Publish state: iteration 32 verified on main (99e3280) at run
+  start; iteration 33 publish follows in the same run.
+
 ## 2026-12-27 — Iteration 32: certificate signature verification (backlog #35)
 - Hypothesis: pure-Python stdlib verification over the exact
   TBSCertificate DER (RSA PKCS#1 v1.5 + RSA-PSS, ECDSA
