@@ -244,16 +244,25 @@ Every iteration records, before implementation:
     invalid, unknown critical options flagged, PQC subject +
     classical CA still vulnerable, suite 102/102, CBOM VALID; still
     no CA-trust claim).
-38. OpenSSH KRL (key revocation list) inventory: parse
+38. ~~OpenSSH KRL (key revocation list) inventory: parse
     `ssh-keygen -k` generated KRLs (PROTOCOL.krl sections: revoked
     explicit keys, cert serial ranges, key IDs, CA fingerprints) and
-    cross-check inventoried SSH certificates/keys against them;
-    metric: revocation verdicts match `ssh-keygen -Q` on generated
-    revoked/not-revoked keys and certificates, malformed KRLs
-    rejected, no trust claim beyond the file's own contents.
+    cross-check inventoried SSH certificates/keys against them.~~
+    Done 2026-12-28 (iteration 35; verdicts match `ssh-keygen -Q`
+    on 2 real KRLs x 6 keys/certificates incl. subject-key
+    explicit/fingerprint matching, malformed set rejected as
+    OpenSSH rejects it, suite 106/106, CBOM VALID; KRL signature
+    sections flagged, never verified, and absence from inventoried
+    KRLs claims nothing).
 39. CA trust-line matching: link inventoried SSH certificates to
     `cert-authority` authorized_keys lines and `@cert-authority`
     known_hosts lines by CA fingerprint + principals pattern, so an
     inventory can say which CA lines would accept a certificate;
     metric: matches agree with the principals/pattern rules on
     generated lines, unmatched certificates reported as such.
+40. authorized_keys option-prefix parsing (options containing
+    spaces/quoted values were noted unparsed in iteration 34) so
+    cert-authority/principals restrictions on plain key lines are
+    inventoried too; metric: generated authorized_keys lines with
+    quoted options parse to the same key + options, malformed
+    prefixes never guess a key.
