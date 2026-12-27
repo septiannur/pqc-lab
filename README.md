@@ -178,7 +178,15 @@ unverifiable_here / not_checked; Ed448 and ML-DSA/SLH-DSA signatures
 are unverifiable here, never guessed; a self-issued certificate is
 only called self-signed when its signature verifies, and an ambiguous
 issuer name is resolved only when exactly one candidate key verifies),
-subject algorithm + signature algorithm),
+basicConstraints/keyUsage extraction (present / absent / malformed
+per extension -- absent is never assumed CA, duplicates and non-DER
+encodings are malformed) with an issuer-constraint flag on
+signature-verified distinct issuers (`issuer_constraint_status`
+satisfied / violated for a non-CA issuer or keyUsage without
+keyCertSign / unknown when basicConstraints is absent / not_checked
+for self-issued, orphan, ambiguous or invalid-signature cases) and
+`path_len_exceeded` against the deepest inventoried intermediate
+chain, subject algorithm + signature algorithm),
 SubjectPublicKeyInfo PEM blocks, DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), and OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) are classified by OID / key type as
@@ -186,7 +194,7 @@ quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
 X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA by their
 NIST CSOR OIDs, XMSS), or unknown (never guessed). Private-key blocks
 are counted and skipped without parsing. A verified signature is not
-chain validation: no trust anchor, basicConstraints, policy or
+chain validation: no trust anchor, name-constraint, policy or
 revocation check, and presence in a tree does not prove
 a key is in use. The pure-Python verifier is inventory/measurement
 only, not constant-time. Iteration 27 validated it against real OpenSSL 3.0 /
@@ -203,7 +211,13 @@ matched chain linkage (root self-issued depth 0, intermediate 1, leaf
 signatures on a 16-certificate OpenSSL set (11 verified across
 RSA/PSS/ECDSA/Ed25519/DSA, forged + TBS/signature-tampered leaves
 invalid, Ed448 + explicit-parameter EC unverifiable here;
-`research/2026-12-27-cert-signature-real.json`, CBOM schema-valid).
+`research/2026-12-27-cert-signature-real.json`, CBOM schema-valid);
+iteration 33 matched basicConstraints/keyUsage and issuer/pathLen
+flags on a 14-certificate OpenSSL set against `openssl verify`
+(leaf/sub-CA OK, deepleaf path-length error 25 at two depths,
+leaf-issuer errors 79+32, keyUsage-without-keyCertSign error 32,
+v1 issuer unknown rather than assumed CA;
+`research/2026-12-28-ca-constraints-real.json`, CBOM schema-valid).
 PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
