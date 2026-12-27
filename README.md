@@ -168,8 +168,12 @@ PYTHONPATH=src python3 -m pqc_lab.key_inventory /path/to/tree --json keys.json
 
 Stdlib-only DER/SSH parsing: X.509 certificates (subject/issuer names,
 validity bounds + expiry status vs an injectable clock
-`--now`/`--expiring-within-days`, dNSName subjectAltNames, subject
-algorithm + signature algorithm),
+`--now`/`--expiring-within-days`, dNSName subjectAltNames, SHA-256
+fingerprint, subject/authority key identifiers, issuer linkage within
+the inventory (self-issued / linked / orphan / ambiguous, chain depth;
+name+key-identifier matching only — self-issued is not
+signature-verified self-signed), subject algorithm + signature
+algorithm),
 SubjectPublicKeyInfo PEM blocks, DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), and OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) are classified by OID / key type as
@@ -185,7 +189,10 @@ names/validity against `openssl x509` on a CA-signed leaf in PEM and
 DER form (`research/2026-12-27-cert-inventory-real.json`); iteration 30
 matched SAN dNSNames and expiry status (not-yet-valid / expiring /
 expired at injected clocks) against `openssl x509`
-(`research/2026-12-27-cert-expiry-san-real.json`). PQC-OID
+(`research/2026-12-27-cert-expiry-san-real.json`); iteration 31
+matched chain linkage (root self-issued depth 0, intermediate 1, leaf
+2, orphan) and fingerprints/AKI=SKI against `openssl verify` structure
+(`research/2026-12-27-cert-chain-real.json`). PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
 
