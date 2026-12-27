@@ -22,9 +22,10 @@ referencing a deduplicated ``algorithm`` component, so asset counts in
 the CBOM match the inventory exactly and every ref resolves. Exact
 PQC parameter sets (ML-KEM-768, ML-DSA-65, SLH-DSA-...-128s, ...) carry
 their NIST security category; unknown OIDs carry no level claim.
-Certificate subject/issuer/validity are not extracted by the
-inventory, so those ``certificateProperties`` fields stay absent
-rather than invented.
+Iteration 29: inventoried subject/issuer/validity fill
+``certificateProperties.subjectName``/``issuerName``/
+``notValidBefore``/``notValidAfter`` when present, and stay absent
+rather than invented when the inventory could not parse them.
 """
 from __future__ import annotations
 
@@ -143,7 +144,8 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
         ]
         for field in ("oid", "ssh_type", "curve", "key_bits",
                       "public_key_bytes", "signature_algorithm",
-                      "signature_oid"):
+                      "signature_oid", "subject", "issuer",
+                      "not_valid_before", "not_valid_after"):
             if field in asset:
                 properties.append({"name": f"pqc-lab:{field.replace('_', '-')}",
                                    "value": str(asset[field])})
@@ -168,6 +170,12 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
             })
             cert_props: dict = {"certificateFormat": "X.509",
                                 "subjectPublicKeyRef": key_ref}
+            for asset_field, prop in (
+                    ("subject", "subjectName"), ("issuer", "issuerName"),
+                    ("not_valid_before", "notValidBefore"),
+                    ("not_valid_after", "notValidAfter")):
+                if asset.get(asset_field):
+                    cert_props[prop] = asset[asset_field]
             suffix = str(asset.get("file", "")).rsplit(".", 1)
             if len(suffix) == 2 and suffix[1] and "/" not in suffix[1]:
                 cert_props["certificateExtension"] = suffix[1]

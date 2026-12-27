@@ -11,10 +11,20 @@ SLH-DSA, XMSS), or unknown.
 Private-key PEM blocks are counted and skipped without parsing their
 contents: an inventory never needs private material.
 
-Honest scope: this reads algorithm identifiers and key sizes only. It
-does not validate certificate chains, expiry, revocation, or whether a
-key is actually in use; an unknown OID is reported as unknown, never
-guessed.
+Certificates also yield subject/issuer names (rendered in DER order,
+``CN=..., O=...``), validity bounds as ISO-8601 UTC (so a CBOM export
+can fill ``certificateProperties``), subjectAltName dNSNames, and --
+when a clock is supplied -- a validity status (``valid`` /
+``expiring`` / ``expired`` / ``not_yet_valid``). DER-binary files are read
+only for ``.der``/``.cer``/``.crt`` names and only when one DER
+SEQUENCE consumes the whole file and parses as a certificate or SPKI,
+so random binaries and private-key DER are never guessed at.
+
+Honest scope: this reads algorithm identifiers, key sizes, names,
+validity bounds and dNSName SANs only. Expiry evaluation compares the
+extracted bounds with a supplied clock; it does not validate
+certificate chains, check revocation, or tell whether a key is
+actually in use; an unknown OID is reported as unknown, never guessed.
 """
 from __future__ import annotations
 
@@ -23,6 +33,7 @@ import binascii
 import json
 import re
 import struct
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # OID -> (label, quantum_vulnerable). PQC OIDs: NIST CSOR arcs
@@ -145,6 +156,99 @@ def _decode_oid(content: bytes) -> str:
     return ".".join(str(a) for a in arcs)
 
 
+# X.500 attribute OIDs worth naming; anything else renders as its OID.
+_ATTR_NAMES = {
+    "2.5.4.3": "CN", "2.5.4.4": "SN", "2.5.4.5": "serialNumber",
+    "2.5.4.6": "C", "2.5.4.7": "L", "2.5.4.8": "ST",
+    "2.5.4.9": "street", "2.5.4.10": "O", "2.5.4.11": "OU",
+    "2.5.4.12": "title", "2.5.4.17": "postalCode",
+    "2.5.4.41": "name", "2.5.4.42": "GN", "2.5.4.43": "initials",
+    "2.5.4.46": "dnQualifier", "2.5.4.65": "pseudonym",
+    "2.5.4.72": "role", "2.5.4.97": "organizationIdentifier",
+    "1.2.840.113549.1.9.1": "emailAddress",
+    "0.9.2342.19200300.100.1.1": "UID",
+    "0.9.2342.19200300.100.1.25": "DC",
+}
+
+_STRING_TAGS = {0x0C: "utf-8", 0x13: "ascii", 0x16: "ascii",
+                0x1A: "ascii", 0x14: "latin-1",  # TeletexString approx.
+                0x1E: "utf-16-be", 0x1C: "utf-32-be"}
+
+
+def _escape_dn(value: str) -> str:
+    out = []
+    for i, ch in enumerate(value):
+        if ch in ',=+<>#;"\\' or (ch == " " and i in (0, len(value) - 1)):
+            out.append("\\")
+        out.append(ch)
+    return "".join(out)
+
+
+def _render_name(content: bytes) -> str | None:
+    """RDNSequence content -> 'CN=..., O=...' in DER order, or None."""
+    try:
+        rdns = _children(content)
+    except ValueError:
+        return None
+    rendered = []
+    for tag, rdn in rdns:
+        if tag != 0x31:  # SET OF AttributeTypeAndValue
+            return None
+        values = []
+        try:
+            for atv_tag, atv in _children(rdn):
+                if atv_tag != 0x30:
+                    return None
+                parts = _children(atv)
+                if len(parts) != 2 or parts[0][0] != 0x06:
+                    return None
+                oid = _decode_oid(parts[0][1])
+                encoding = _STRING_TAGS.get(parts[1][0])
+                if encoding is None:
+                    value = "#" + parts[1][1].hex()
+                else:
+                    value = parts[1][1].decode(encoding, "replace")
+                values.append(
+                    f"{_ATTR_NAMES.get(oid, oid)}={_escape_dn(value)}")
+        except ValueError:
+            return None
+        if values:
+            rendered.append("+".join(values))
+    return ", ".join(rendered) or None
+
+
+_TIME_RE = re.compile(
+    r"^(\d{2}|\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?"
+    r"(?:\.\d+)?(Z|[+-]\d{4})$")
+
+
+def _parse_time(tag: int, content: bytes) -> str | None:
+    """UTCTime/GeneralizedTime content -> ISO-8601 UTC, or None."""
+    match = _TIME_RE.match(content.decode("ascii", "replace"))
+    if not match or tag not in (0x17, 0x18):
+        return None
+    year, month, day, hour, minute, second, zone = match.groups()
+    if len(year) != (2 if tag == 0x17 else 4):
+        return None
+    year = int(year)
+    if tag == 0x17:  # UTCTime: RFC 5280 pivot at 50
+        if year > 99:
+            return None
+        year += 2000 if year < 50 else 1900
+    offset = timedelta()
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        offset = sign * timedelta(hours=int(zone[1:3]),
+                                  minutes=int(zone[3:5]))
+    try:
+        moment = datetime(year, int(month), int(day), int(hour),
+                          int(minute), int(second or 0),
+                          tzinfo=timezone(offset))
+    except ValueError:
+        return None
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _algorithm_of(spki_content: bytes) -> dict:
     """Classify one SubjectPublicKeyInfo SEQUENCE content."""
     parts = _children(spki_content)
@@ -177,6 +281,93 @@ def _algorithm_of(spki_content: bytes) -> dict:
     return asset
 
 
+def _san_dns_names(tbs: list[tuple[int, bytes]], idx: int) -> list[str]:
+    """dNSName subjectAltNames from the [3] extensions, or []."""
+    for tag, content in tbs[idx + 6:]:
+        if tag != 0xA3:  # [3] EXPLICIT Extensions
+            continue
+        try:
+            wrappers = _children(content)
+            if len(wrappers) != 1 or wrappers[0][0] != 0x30:
+                return []
+            extensions = _children(wrappers[0][1])
+        except ValueError:
+            return []
+        for ext_tag, ext in extensions:
+            if ext_tag != 0x30:
+                continue
+            try:
+                parts = _children(ext)
+                if len(parts) < 2 or parts[0][0] != 0x06:
+                    continue
+                if _decode_oid(parts[0][1]) != "2.5.29.17":
+                    continue
+                value = parts[-1]  # extnValue OCTET STRING (critical opt.)
+                if value[0] != 0x04:
+                    return []
+                seq_tag, names, end = _read_tlv(value[1], 0)
+                if seq_tag != 0x30 or end != len(value[1]):
+                    return []
+                out = []
+                for name_tag, name in _children(names):
+                    if name_tag != 0x82:  # [2] dNSName, IA5String
+                        continue
+                    try:
+                        dns = name.decode("ascii").strip()
+                    except UnicodeDecodeError:
+                        continue
+                    if dns:
+                        out.append(dns)
+                return out
+            except ValueError:
+                return []
+    return []
+
+
+def _coerce_now(now) -> datetime:
+    if isinstance(now, datetime):
+        moment = now
+    else:
+        moment = datetime.fromisoformat(str(now).replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def evaluate_validity(asset: dict, now, expiring_within_days: int = 30) -> dict:
+    """Annotate a certificate asset with validity_status vs ``now``.
+
+    No flag is added when neither validity bound was extracted.
+    Boundaries: ``now == not_valid_before`` is valid, ``now ==
+    not_valid_after`` is expiring (0 days left), expired only after it,
+    and expiring includes exactly ``expiring_within_days`` remaining.
+    """
+    if expiring_within_days < 0:
+        raise ValueError("expiring_within_days must be >= 0")
+    moment = _coerce_now(now)
+    bounds = {}
+    for field in ("not_valid_before", "not_valid_after"):
+        if asset.get(field):
+            bounds[field] = _coerce_now(asset[field])
+    if not bounds:
+        return asset
+    before, after = bounds.get("not_valid_before"), bounds.get("not_valid_after")
+    if before is not None and moment < before:
+        status = "not_yet_valid"
+    elif after is not None and moment > after:
+        status = "expired"
+    elif after is not None and after - moment <= timedelta(
+            days=expiring_within_days):
+        status = "expiring"
+    else:
+        status = "valid"
+    asset["validity_status"] = status
+    if after is not None:
+        asset["days_until_expiry"] = int(
+            (after - moment).total_seconds() // 86400)
+    return asset
+
+
 def _certificate_asset(der: bytes) -> dict:
     tag, cert, _ = _read_tlv(der, 0)
     if tag != 0x30:
@@ -194,6 +385,25 @@ def _certificate_asset(der: bytes) -> dict:
         raise ValueError("certificate without SPKI")
     asset = _algorithm_of(spki[1])
     asset["kind"] = "certificate"
+    for field, pos in (("issuer", idx + 2), ("subject", idx + 4)):
+        if tbs[pos][0] == 0x30:
+            name = _render_name(tbs[pos][1])
+            if name:
+                asset[field] = name
+    if tbs[idx + 3][0] == 0x30:  # validity ::= SEQUENCE { notBefore, notAfter }
+        try:
+            bounds = _children(tbs[idx + 3][1])
+        except ValueError:
+            bounds = []
+        if len(bounds) == 2:
+            for field, (tag, content) in zip(
+                    ("not_valid_before", "not_valid_after"), bounds):
+                parsed = _parse_time(tag, content)
+                if parsed:
+                    asset[field] = parsed
+    dns_names = _san_dns_names(tbs, idx)
+    if dns_names:
+        asset["subject_alt_names"] = dns_names
     sig_parts = _children(parts[1][1]) if parts[1][0] == 0x30 else []
     if sig_parts and sig_parts[0][0] == 0x06:
         sig_oid = _decode_oid(sig_parts[0][1])
@@ -232,7 +442,8 @@ def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
     return asset
 
 
-def inventory_text(text: str, source: str) -> tuple[list[dict], int]:
+def inventory_text(text: str, source: str, now=None,
+                   expiring_within_days: int = 30) -> tuple[list[dict], int]:
     """Assets in one file's text; returns (assets, private_blocks_skipped)."""
     assets: list[dict] = []
     private_skipped = 0
@@ -255,6 +466,8 @@ def inventory_text(text: str, source: str) -> tuple[list[dict], int]:
                 asset["kind"] = "public-key"
         except (ValueError, binascii.Error, IndexError):
             continue  # malformed block: not an asset, never guessed
+        if now is not None and asset.get("kind") == "certificate":
+            evaluate_validity(asset, now, expiring_within_days)
         asset["file"] = source
         assets.append(asset)
     for match in _SSH_RE.finditer(text):
@@ -266,10 +479,30 @@ def inventory_text(text: str, source: str) -> tuple[list[dict], int]:
 
 
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+_DER_SUFFIXES = {".der", ".cer", ".crt"}
 
 
-def inventory(root: str | Path) -> dict:
+def _der_asset(raw: bytes) -> dict | None:
+    """One whole-file DER certificate/SPKI, or None (never a guess)."""
+    data = raw.strip()
+    try:
+        tag, content, end = _read_tlv(data, 0)
+        if tag != 0x30 or end != len(data):
+            return None
+        try:
+            return _certificate_asset(data)
+        except ValueError:
+            asset = _algorithm_of(content)
+            asset["kind"] = "public-key"
+            return asset
+    except (ValueError, IndexError):
+        return None
+
+
+def inventory(root: str | Path, now=None,
+              expiring_within_days: int = 30) -> dict:
     root = Path(root)
+    moment = _coerce_now(now) if now is not None else datetime.now(timezone.utc)
     paths = [root] if root.is_file() else sorted(
         p for p in root.rglob("*")
         if p.is_file() and not any(part in _SKIP_DIRS for part in p.parts))
@@ -281,12 +514,22 @@ def inventory(root: str | Path) -> dict:
             raw = path.read_bytes()
         except OSError:
             continue
+        source = str(path.relative_to(root)) if root.is_dir() else path.name
         if b"\x00" in raw[:4096]:
-            continue  # binary (DER files are out of scope for now)
+            if path.suffix.lower() not in _DER_SUFFIXES:
+                continue  # binary, and not a DER-named file: out of scope
+            files_scanned += 1
+            asset = _der_asset(raw)
+            if asset and asset.get("kind") == "certificate":
+                evaluate_validity(asset, moment, expiring_within_days)
+            if asset:
+                asset["file"] = source
+                assets.append(asset)
+            continue
         files_scanned += 1
         found, skipped = inventory_text(
-            raw.decode("utf-8", "ignore"),
-            str(path.relative_to(root)) if root.is_dir() else path.name)
+            raw.decode("utf-8", "ignore"), source, now=moment,
+            expiring_within_days=expiring_within_days)
         assets.extend(found)
         private_skipped += skipped
     vulnerable = sum(1 for a in assets if a["quantum_vulnerable"] is True)
@@ -294,15 +537,27 @@ def inventory(root: str | Path) -> dict:
     unknown = sum(1 for a in assets if a["quantum_vulnerable"] is None)
     return {
         "target": str(root),
+        "evaluated_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expiring_within_days": expiring_within_days,
         "files_scanned": files_scanned,
         "assets": assets,
         "summary": {"total": len(assets), "quantum_vulnerable": vulnerable,
                     "post_quantum": pqc, "unknown": unknown,
-                    "private_key_blocks_skipped": private_skipped},
-        "caveat": "Algorithm inventory only: no chain/expiry/revocation "
-                  "validation, and presence in a tree does not prove a "
-                  "key is in use. Private-key blocks are counted, never "
-                  "parsed.",
+                    "private_key_blocks_skipped": private_skipped,
+                    "certificates_expired": sum(
+                        1 for a in assets
+                        if a.get("validity_status") == "expired"),
+                    "certificates_expiring": sum(
+                        1 for a in assets
+                        if a.get("validity_status") == "expiring"),
+                    "certificates_not_yet_valid": sum(
+                        1 for a in assets
+                        if a.get("validity_status") == "not_yet_valid")},
+        "caveat": "Algorithm/name/validity/SAN inventory only: expiry "
+                  "is evaluated against evaluated_at, but there is no "
+                  "chain validation or revocation check, and presence "
+                  "in a tree does not prove a key is in use. "
+                  "Private-key blocks are counted, never parsed.",
     }
 
 
@@ -314,10 +569,15 @@ def main(argv: list[str] | None = None) -> int:
                     "them quantum-vulnerable vs post-quantum.")
     p.add_argument("target", help="File or directory to inventory")
     p.add_argument("--json", dest="json_out", help="Write JSON report here")
+    p.add_argument("--now", help="Evaluate expiry at this ISO-8601 "
+                   "instant (default: current UTC time)")
+    p.add_argument("--expiring-within-days", type=int, default=30,
+                   help="Flag certificates expiring within N days (30)")
     p.add_argument("--cbom", dest="cbom_out",
                    help="Write CycloneDX 1.6 CBOM (certificate/key assets) here")
     args = p.parse_args(argv)
-    report = inventory(args.target)
+    report = inventory(args.target, now=args.now,
+                       expiring_within_days=args.expiring_within_days)
     if args.json_out:
         Path(args.json_out).write_text(
             json.dumps(report, indent=2), encoding="utf-8")
@@ -330,8 +590,9 @@ def main(argv: list[str] | None = None) -> int:
     for asset in report["assets"]:
         flag = {True: "VULNERABLE", False: "PQC", None: "UNKNOWN"}[
             asset["quantum_vulnerable"]]
+        validity = asset.get("validity_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
-              f"{asset['file']}")
+              f"{validity:14} {asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 
