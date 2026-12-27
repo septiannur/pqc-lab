@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pqc_lab.key_inventory import inventory, inventory_text
+from pqc_lab.key_inventory import evaluate_validity, inventory, inventory_text
 
 
 def _len(n):
@@ -49,6 +49,25 @@ def _cert(spki_der, sig_oid="1.2.840.113549.1.1.11"):
     tbs = _tlv(0x30, _tlv(0xA0, _tlv(0x02, b"\x02")) + _tlv(0x02, b"\x01")
                + _tlv(0x30, _oid(sig_oid)) + empty_seq + empty_seq
                + empty_seq + spki_der)
+    return _tlv(0x30, tbs + _tlv(0x30, _oid(sig_oid))
+                + _tlv(0x03, b"\x00\xff"))
+
+
+def _name(rdns):
+    # rdns: list of RDNs, each a list of (oid, tag, value-bytes)
+    out = b""
+    for rdn in rdns:
+        atvs = b"".join(_tlv(0x30, _oid(oid) + _tlv(tag, value))
+                        for oid, tag, value in rdn)
+        out += _tlv(0x31, atvs)
+    return _tlv(0x30, out)
+
+
+def _cert_full(spki_der, issuer, validity, subject,
+               sig_oid="1.2.840.113549.1.1.11", extensions=b""):
+    tbs = _tlv(0x30, _tlv(0xA0, _tlv(0x02, b"\x02")) + _tlv(0x02, b"\x01")
+               + _tlv(0x30, _oid(sig_oid)) + issuer + validity + subject
+               + spki_der + extensions)
     return _tlv(0x30, tbs + _tlv(0x30, _oid(sig_oid))
                 + _tlv(0x03, b"\x00\xff"))
 
@@ -97,6 +116,131 @@ class KeyInventoryTest(unittest.TestCase):
         self.assertEqual(assets[0]["algorithm"], "Ed25519")
         self.assertEqual(assets[0]["signature_algorithm"],
                          "ecdsa-with-SHA256")
+
+    def test_certificate_names_and_validity(self):
+        issuer = _name([[("2.5.4.3", 0x0C, "Example CA".encode())],
+                        [("2.5.4.6", 0x13, b"ID")]])
+        # multi-valued RDN, comma escaping, BMPString, unknown attr OID
+        subject = _name([
+            [("2.5.4.3", 0x0C, "a,b.test".encode()),
+             ("2.5.4.11", 0x0C, b"Ops")],
+            [("2.5.4.10", 0x1E, "Contoh".encode("utf-16-be"))],
+            [("1.2.3.4", 0x0C, b"x")],
+        ])
+        validity = _tlv(0x30, _tlv(0x17, b"260101120000+0700")
+                        + _tlv(0x18, b"20491231235959Z"))
+        text = _pem("CERTIFICATE", _cert_full(
+            _spki("1.3.101.112"), issuer, validity, subject))
+        assets, _ = inventory_text(text, "cert.pem")
+        self.assertEqual(assets[0]["issuer"], "CN=Example CA, C=ID")
+        self.assertEqual(assets[0]["subject"],
+                         "CN=a\\,b.test+OU=Ops, O=Contoh, 1.2.3.4=x")
+        # UTCTime +0700 converted to UTC; GeneralizedTime as-is
+        self.assertEqual(assets[0]["not_valid_before"],
+                         "2026-01-01T05:00:00Z")
+        self.assertEqual(assets[0]["not_valid_after"],
+                         "2049-12-31T23:59:59Z")
+
+    def test_certificate_empty_name_and_bad_time_omitted(self):
+        empty = _tlv(0x30, b"")
+        validity = _tlv(0x30, _tlv(0x17, b"991332120000Z")
+                        + _tlv(0x17, b"not-a-time"))
+        text = _pem("CERTIFICATE", _cert_full(
+            _spki("1.3.101.112"), empty, validity, empty))
+        assets, _ = inventory_text(text, "cert.pem")
+        self.assertEqual(len(assets), 1)  # asset stands, fields absent
+        for field in ("subject", "issuer", "not_valid_before",
+                      "not_valid_after"):
+            self.assertNotIn(field, assets[0])
+
+    def test_certificate_san_dns_names(self):
+        # SAN ext (critical) with dNSName + IP + email; only DNS kept,
+        # plus a decoy non-SAN extension before it.
+        names = _tlv(0x30, _tlv(0x82, b"leaf.example.test")
+                     + _tlv(0x87, bytes([127, 0, 0, 1]))
+                     + _tlv(0x81, b"ops@example.test")
+                     + _tlv(0x82, b"*.example.test"))
+        san_ext = _tlv(0x30, _oid("2.5.29.17") + _tlv(0x01, b"\xff")
+                       + _tlv(0x04, names))
+        decoy = _tlv(0x30, _oid("2.5.29.19") + _tlv(0x04, _tlv(0x30, b"")))
+        extensions = _tlv(0xA3, _tlv(0x30, decoy + san_ext))
+        empty = _tlv(0x30, b"")
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+        text = _pem("CERTIFICATE", _cert_full(
+            _spki("1.3.101.112"), empty, validity, empty,
+            extensions=extensions))
+        assets, _ = inventory_text(text, "cert.pem")
+        self.assertEqual(assets[0]["subject_alt_names"],
+                         ["leaf.example.test", "*.example.test"])
+
+    def test_expiry_evaluation_boundaries(self):
+        base = {"kind": "certificate",
+                "not_valid_before": "2026-01-01T00:00:00Z",
+                "not_valid_after": "2026-01-31T00:00:00Z"}
+        cases = [
+            ("2025-12-31T23:59:59Z", "not_yet_valid", 30),
+            ("2026-01-01T00:00:00Z", "expiring", 30),   # exactly 30d left
+            ("2025-12-31T00:00:00Z", "not_yet_valid", 31),
+            ("2026-01-30T12:00:00Z", "expiring", 0),
+            ("2026-01-31T00:00:00Z", "expiring", 0),    # expiry instant
+            ("2026-01-31T00:00:01Z", "expired", -1),
+        ]
+        for now, status, days in cases:
+            asset = evaluate_validity(dict(base), now)
+            self.assertEqual(asset["validity_status"], status, now)
+            self.assertEqual(asset["days_until_expiry"], days, now)
+        # wider window / valid / no-validity-no-flag
+        asset = evaluate_validity(dict(base), "2026-01-01T00:00:00Z",
+                                  expiring_within_days=29)
+        self.assertEqual(asset["validity_status"], "valid")
+        bare = evaluate_validity({"kind": "certificate"},
+                                 "2026-01-01T00:00:00Z")
+        self.assertNotIn("validity_status", bare)
+        with self.assertRaises(ValueError):
+            evaluate_validity(dict(base), "2026-01-01T00:00:00Z",
+                              expiring_within_days=-1)
+
+    def test_inventory_summary_counts_expiry(self):
+        empty = _tlv(0x30, b"")
+        def cert(not_before, not_after):
+            validity = _tlv(0x30, _tlv(0x17, not_before)
+                            + _tlv(0x17, not_after))
+            return _pem("CERTIFICATE", _cert_full(
+                _spki("1.3.101.112"), empty, validity, empty))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "expired.pem").write_text(
+                cert(b"250101000000Z", b"260101000000Z"))
+            Path(tmp, "soon.pem").write_text(
+                cert(b"260101000000Z", b"260120000000Z"))
+            Path(tmp, "future.pem").write_text(
+                cert(b"270101000000Z", b"280101000000Z"))
+            report = inventory(tmp, now="2026-01-10T00:00:00Z")
+        self.assertEqual(report["evaluated_at"], "2026-01-10T00:00:00Z")
+        self.assertEqual(report["summary"]["certificates_expired"], 1)
+        self.assertEqual(report["summary"]["certificates_expiring"], 1)
+        self.assertEqual(report["summary"]["certificates_not_yet_valid"], 1)
+
+
+    def test_der_binary_files(self):
+        cert = _cert(_spki("1.3.101.112"))
+        spki = _spki("2.16.840.1.101.3.4.3.18", b"\x02" * 1952)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.der").write_bytes(cert + b"\n")
+            Path(tmp, "key.cer").write_bytes(spki)
+            # private-key-shaped DER (PKCS#8: int, alg seq, octet string)
+            Path(tmp, "priv.der").write_bytes(_tlv(
+                0x30, _tlv(0x02, b"\x00")
+                + _tlv(0x30, _oid("1.3.101.112"))
+                + _tlv(0x04, b"\x00" * 34)))
+            Path(tmp, "junk.der").write_bytes(b"\x30\x03\x02\x01\x00junk")
+            Path(tmp, "cert.bin").write_bytes(cert)  # wrong suffix: skipped
+            report = inventory(tmp)
+        by_file = {a["file"]: a for a in report["assets"]}
+        self.assertEqual(set(by_file), {"cert.der", "key.cer"})
+        self.assertEqual(by_file["cert.der"]["kind"], "certificate")
+        self.assertEqual(by_file["key.cer"]["algorithm"], "ML-DSA-65")
+        self.assertEqual(report["summary"]["total"], 2)
 
     def test_ssh_keys_and_type_mismatch(self):
         modulus = b"\x00\x80" + b"\x00" * 255

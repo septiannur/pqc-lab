@@ -76,7 +76,10 @@ INVENTORY = {
         {"kind": "certificate", "algorithm": "RSA", "oid": "1.2.840.113549.1.1.1",
          "quantum_vulnerable": True, "key_bits": 2048, "public_key_bytes": 270,
          "signature_algorithm": "sha256WithRSAEncryption",
-         "signature_oid": "1.2.840.113549.1.1.11", "file": "rsa-cert.pem"},
+         "signature_oid": "1.2.840.113549.1.1.11", "file": "rsa-cert.pem",
+         "subject": "CN=example.test, O=Example", "issuer": "CN=Example CA",
+         "not_valid_before": "2026-01-01T00:00:00Z",
+         "not_valid_after": "2027-01-01T00:00:00Z"},
         {"kind": "public-key", "algorithm": "ML-DSA-65",
          "oid": "2.16.840.1.101.3.4.3.18", "quantum_vulnerable": False,
          "public_key_bytes": 1952, "file": "mldsa-pub.pem"},
@@ -129,6 +132,14 @@ class TestCbomAssets(unittest.TestCase):
         self.assertEqual(
             cert["cryptoProperties"]["certificateProperties"]
                 ["certificateExtension"], "pem")
+        cert_props = cert["cryptoProperties"]["certificateProperties"]
+        self.assertEqual(cert_props["subjectName"],
+                         "CN=example.test, O=Example")
+        self.assertEqual(cert_props["issuerName"], "CN=Example CA")
+        self.assertEqual(cert_props["notValidBefore"],
+                         "2026-01-01T00:00:00Z")
+        self.assertEqual(cert_props["notValidAfter"],
+                         "2027-01-01T00:00:00Z")
         levels = {c["name"]: c["cryptoProperties"]["algorithmProperties"]
                   .get("nistQuantumSecurityLevel")
                   for c in by_type["algorithm"]}
