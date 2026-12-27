@@ -3,6 +3,58 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-28 — Iteration 35: OpenSSH KRL inventory + revocation cross-check (backlog #38)
+- Hypothesis: strict PROTOCOL.krl parsing (header, certificate
+  serial list/range/bitmap + key-ID sections scoped by CA
+  fingerprint, explicit-key and SHA1/SHA256 fingerprint sections,
+  extensions, signature sections) plus cross-checking inventoried
+  SSH keys/certificates against KRLs in the tree flags revoked
+  assets that a key/certificate inventory alone reports as ordinary
+  vulnerable keys, with verdicts matching `ssh-keygen -Q`.
+- Metric: revocation verdicts match `ssh-keygen -Q` (OpenSSH 9.6)
+  on real `ssh-keygen -k` KRLs across revoked/not-revoked plain
+  keys and certificates for every section kind; malformed KRLs
+  rejected exactly where OpenSSH refuses to load them; CBOM
+  validates against the pinned official schema; full suite passes.
+- Evaluation: 2026-12-28, same run (deep mode).
+- Result: PASS — suite 106/106 (was 102). `key_inventory.parse_krl`
+  / `check_revocation`; `inventory()` detects KRLs by magic bytes
+  regardless of suffix, annotates SSH assets `revocation_status`
+  revoked / not_revoked_by_inventoried_krl / not_checked (no KRL in
+  tree) with reasons and source files, summary counts, CLI column,
+  CBOM `related-crypto-material` type `other` component (no
+  invented algorithm component) + revocation properties, VALID
+  against the pinned CycloneDX 1.6 schema. Semantics measured
+  against `ssh-keygen -Q` before coding the matcher, including two
+  the spec text alone would have missed: explicit-key and
+  fingerprint sections revoke a certificate via its subject key
+  (not the certificate blob -- a crafted explicit-cert-blob /
+  cert-blob-hash KRL revokes nothing), and an empty-CA certificate
+  section applies to all CAs. Falsification set, all rejected as
+  OpenSSH rejects them: bad magic, format version 2, truncated
+  section, unknown section/subsection type, critical extension,
+  wrong-length fingerprint hash, inverted serial range, negative
+  bitmap mpint, certificate blob in an explicit-key section; an
+  empty explicit-key section is accepted and noted because
+  OpenSSH accepts it. Real-asset run
+  (`research/2026-12-28-ssh-krl-real.json`, throwaway ssh-keygen
+  CA/keys/certificates + 2 KRLs, private keys deleted): 5 revoked
+  (serial, key-ID, explicit RSA+Ed25519, SHA256 fingerprint incl.
+  the certificate through its subject key), CA key
+  not_revoked_by_inventoried_krl -- the union of the two
+  `ssh-keygen -Q` matrices exactly. Bitmap serial listing is capped
+  (4096) with `revoked_count`/`serials_truncated`, matching uses
+  the bitmap integer so the cap cannot hide a revocation. Honest
+  limits: only KRLs present in the tree are checked, so
+  not_revoked_by_inventoried_krl proves nothing about any other
+  list or about acceptance anywhere; a KRL signature section is
+  flagged, never verified (PROTOCOL.krl: OpenSSH >= 9.4 refuses
+  signed KRLs; the local 9.6 loaded a crafted one, recorded as
+  measured); X.509 CRL/OCSP revocation remains unchecked;
+  CA trust-line matching remains (backlog #39).
+- Publish state: iteration 34 verified on main (e30841b) at run
+  start; iteration 35 publish follows in the same run.
+
 ## 2026-12-28 — Iteration 34: OpenSSH certificate inventory (backlog #37)
 - Hypothesis: strict PROTOCOL.certkeys parsing (user/host type, serial,
   key ID, principals, validity window, critical options/extensions,
