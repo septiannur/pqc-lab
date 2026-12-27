@@ -193,8 +193,22 @@ Every iteration records, before implementation:
     inventory CBOM and a merged scan+inventory CBOM, counts match,
     subject-key/signature refs resolve; subject/issuer/validity
     fields remain unextracted).
-32. Certificate subject/issuer/validity extraction (fill
+32. ~~Certificate subject/issuer/validity extraction (fill
     `certificateProperties.subjectName`/`issuerName`/
     `notValidBefore`/`notValidAfter` from the DER already parsed);
-    metric: matches `openssl x509` ground truth on generated certs,
-    CBOM still validates. Also DER-binary key/cert files.
+    also DER-binary key/cert files.~~ Done 2026-12-27
+    (iteration 29; names/validity match `openssl x509` on a
+    CA-signed leaf in PEM+DER, DER-binary `.der`/`.cer`/`.crt`
+    whole-file SEQUENCE only, CBOM pinned-schema VALID).
+33. ~~Expiry evaluation on inventoried certificates (flag
+    expired / expiring-within-N-days from `not_valid_after`,
+    injectable clock for tests); also SAN extraction
+    (subjectAltName dNSName).~~ Done 2026-12-27 (iteration 30;
+    boundary cases exact incl. expiry instant and exactly-N-days,
+    no flag when validity absent, SAN/expiry matched `openssl x509`
+    on a real EC P-384 cert at three injected clocks; IP/email SANs
+    intentionally not extracted).
+34. Certificate chain linkage within an inventory (match issuer to
+    subject across inventoried certs, flag self-signed and orphan
+    leaves; no signature verification claim); metric: exact linkage
+    on a generated CA+leaf+orphan set vs `openssl verify` structure.
