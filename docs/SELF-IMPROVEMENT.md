@@ -226,9 +226,20 @@ Every iteration records, before implementation:
     secp256k1 incl. compressed points, Ed25519, DSA; 16-cert OpenSSL
     set 11 verified / 3 invalid / 2 unverifiable, ambiguous issuer
     resolved only by exactly-one-verifying candidate, suite 93/93).
-36. CA-constraint extraction (basicConstraints cA/pathLenConstraint,
+36. ~~CA-constraint extraction (basicConstraints cA/pathLenConstraint,
     keyUsage keyCertSign) so a signature-verified issuer that is not
-    a CA is flagged as such; metric: extension values match
-    `openssl x509 -text` on a root/intermediate/leaf set, a leaf used
-    as issuer is flagged, absent extensions reported absent (not
-    assumed CA), still no trust/path validation claim.
+    a CA is flagged as such.~~ Done 2026-12-28 (iteration 33;
+    present/absent/malformed per extension incl. duplicates and
+    non-DER encodings, issuer_constraint_status
+    satisfied/violated/unknown/not_checked on verified distinct
+    issuers only, path_len_exceeded vs the deepest inventoried
+    intermediate chain; 14-cert OpenSSL set matches `openssl verify`
+    errors 25/32/79, suite 96/96, CBOM pinned-schema VALID; still no
+    trust/path validation claim).
+37. OpenSSH certificate inventory (`*-cert-v01@openssh.com` lines are
+    currently invisible to the SSH key parser): parse the certificate
+    blob (key type, cert type user/host, key id, principals, validity
+    window, signature key) stdlib-only; metric: fields match
+    `ssh-keygen -L` on generated user/host certificates, expired
+    certificates flagged against an injectable clock, malformed blobs
+    rejected, still no trust claim.
