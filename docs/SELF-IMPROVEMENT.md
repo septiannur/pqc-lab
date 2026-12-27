@@ -208,7 +208,17 @@ Every iteration records, before implementation:
     no flag when validity absent, SAN/expiry matched `openssl x509`
     on a real EC P-384 cert at three injected clocks; IP/email SANs
     intentionally not extracted).
-34. Certificate chain linkage within an inventory (match issuer to
-    subject across inventoried certs, flag self-signed and orphan
-    leaves; no signature verification claim); metric: exact linkage
-    on a generated CA+leaf+orphan set vs `openssl verify` structure.
+34. ~~Certificate chain linkage within an inventory (match issuer to
+    subject across inventoried certs, flag self-issued and orphan
+    leaves; no signature verification claim).~~ Done 2026-12-27
+    (iteration 31; root/intermediate/leaf/orphan exact vs
+    `openssl verify`, AKI disambiguates same-name issuers, rekeyed
+    issuer orphan with note, cycles get no depth; label is
+    `self_issued`, never self-signed, until signatures are verified).
+35. Signature verification for inventoried certificates where stdlib
+    allows it honestly (RSA PKCS#1 v1.5 and ECDSA/Ed25519 verify in
+    pure Python, measurement/inventory only), upgrading
+    `self_issued` to verified self-signed and `linked` to
+    signature-checked; metric: tampered-TBS/signature falsification
+    rejected, real openssl CA set verifies, PQC signatures reported
+    unverifiable-here rather than guessed.
