@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pqc_lab.key_inventory import evaluate_validity, inventory, inventory_text
+from pqc_lab.key_inventory import (evaluate_validity, inventory,
+                                   inventory_text, link_chains)
 
 
 def _len(n):
@@ -222,6 +223,95 @@ class KeyInventoryTest(unittest.TestCase):
         self.assertEqual(report["summary"]["certificates_not_yet_valid"], 1)
 
 
+    def _chain_cert(self, subject, issuer, ski=None, aki=None, serial=b"\x01"):
+        def name(cn):
+            return _name([[("2.5.4.3", 0x0C, cn.encode())]])
+        exts = b""
+        if ski:
+            exts += _tlv(0x30, _oid("2.5.29.14")
+                         + _tlv(0x04, _tlv(0x04, ski)))
+        if aki:
+            exts += _tlv(0x30, _oid("2.5.29.35")
+                         + _tlv(0x04, _tlv(0x30, _tlv(0x80, aki))))
+        extensions = _tlv(0xA3, _tlv(0x30, exts)) if exts else b""
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+        der = _cert_full(_spki("1.3.101.112"), name(issuer), validity,
+                         name(subject), extensions=extensions)
+        # distinct serials -> distinct fingerprints for same-name certs
+        return der.replace(b"\x02\x01\x01\x30", b"\x02\x01" + serial + b"\x30", 1)
+
+    def _linked(self, ders):
+        text = "".join(_pem("CERTIFICATE", d) for d in ders)
+        assets, _ = inventory_text(text, "chain.pem")
+        link_chains(assets)
+        return assets
+
+    def test_chain_linkage_root_intermediate_leaf_orphan(self):
+        root = self._chain_cert("Root", "Root", ski=b"\xaa" * 4, aki=b"\xaa" * 4)
+        inter = self._chain_cert("Inter", "Root", ski=b"\xbb" * 4,
+                                 aki=b"\xaa" * 4, serial=b"\x02")
+        leaf = self._chain_cert("leaf.test", "Inter", aki=b"\xbb" * 4,
+                                serial=b"\x03")
+        orphan = self._chain_cert("orphan.test", "Absent CA", serial=b"\x04")
+        assets = self._linked([leaf, orphan, root, inter, root])  # dup root
+        by_subject = {}
+        for a in assets:
+            by_subject.setdefault(a["subject"], []).append(a)
+        self.assertEqual(by_subject["CN=Root"][0]["chain_status"],
+                         "self_issued")
+        self.assertEqual(by_subject["CN=Root"][0]["chain_depth"], 0)
+        self.assertEqual(by_subject["CN=Inter"][0]["chain_status"], "linked")
+        self.assertEqual(by_subject["CN=Inter"][0]["chain_depth"], 1)
+        self.assertEqual(by_subject["CN=leaf.test"][0]["chain_depth"], 2)
+        self.assertEqual(
+            by_subject["CN=leaf.test"][0]["issuer_fingerprint_sha256"],
+            by_subject["CN=Inter"][0]["fingerprint_sha256"])
+        self.assertEqual(by_subject["CN=orphan.test"][0]["chain_status"],
+                         "orphan")
+        self.assertNotIn("chain_depth", by_subject["CN=orphan.test"][0])
+        # duplicate copies share one identity/status
+        self.assertEqual(len(by_subject["CN=Root"]), 2)
+        self.assertEqual(by_subject["CN=Root"][1]["chain_status"],
+                         "self_issued")
+
+    def test_chain_ambiguous_name_and_aki_disambiguation(self):
+        root_a = self._chain_cert("Shared CA", "Shared CA", ski=b"\x01" * 4,
+                                  aki=b"\x01" * 4)
+        root_b = self._chain_cert("Shared CA", "Shared CA", ski=b"\x02" * 4,
+                                  aki=b"\x02" * 4, serial=b"\x02")
+        no_aki = self._chain_cert("a.test", "Shared CA", serial=b"\x03")
+        with_aki = self._chain_cert("b.test", "Shared CA", aki=b"\x02" * 4,
+                                    serial=b"\x04")
+        rekeyed = self._chain_cert("c.test", "Shared CA", aki=b"\x09" * 4,
+                                   serial=b"\x05")
+        assets = self._linked([root_a, root_b, no_aki, with_aki, rekeyed])
+        by_subject = {a["subject"]: a for a in assets
+                      if a["subject"] != "CN=Shared CA"}
+        self.assertEqual(by_subject["CN=a.test"]["chain_status"],
+                         "ambiguous")
+        self.assertEqual(
+            len(by_subject["CN=a.test"]["issuer_candidate_fingerprints"]), 2)
+        self.assertEqual(by_subject["CN=b.test"]["chain_status"], "linked")
+        self.assertEqual(by_subject["CN=c.test"]["chain_status"], "orphan")
+        self.assertIn("rekeyed", by_subject["CN=c.test"]["chain_note"])
+
+    def test_chain_cycle_and_unknown(self):
+        a = self._chain_cert("A", "B")
+        b = self._chain_cert("B", "A", serial=b"\x02")
+        assets = self._linked([a, b])
+        for asset in assets:  # linked to each other, no self-issued root
+            self.assertEqual(asset["chain_status"], "linked")
+            self.assertNotIn("chain_depth", asset)
+        empty = _tlv(0x30, b"")
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+        assets, _ = inventory_text(_pem("CERTIFICATE", _cert_full(
+            _spki("1.3.101.112"), empty, validity, empty)), "bare.pem")
+        link_chains(assets)
+        self.assertEqual(assets[0]["chain_status"], "unknown")
+
+
     def test_der_binary_files(self):
         cert = _cert(_spki("1.3.101.112"))
         spki = _spki("2.16.840.1.101.3.4.3.18", b"\x02" * 1952)
@@ -235,12 +325,15 @@ class KeyInventoryTest(unittest.TestCase):
                 + _tlv(0x04, b"\x00" * 34)))
             Path(tmp, "junk.der").write_bytes(b"\x30\x03\x02\x01\x00junk")
             Path(tmp, "cert.bin").write_bytes(cert)  # wrong suffix: skipped
+            # last signature byte is a whitespace value: exact bytes must
+            # win over stripping (regression: strip() truncated real DER)
+            Path(tmp, "ws.der").write_bytes(cert[:-1] + b"\x0a")
             report = inventory(tmp)
         by_file = {a["file"]: a for a in report["assets"]}
-        self.assertEqual(set(by_file), {"cert.der", "key.cer"})
+        self.assertEqual(set(by_file), {"cert.der", "key.cer", "ws.der"})
         self.assertEqual(by_file["cert.der"]["kind"], "certificate")
         self.assertEqual(by_file["key.cer"]["algorithm"], "ML-DSA-65")
-        self.assertEqual(report["summary"]["total"], 2)
+        self.assertEqual(report["summary"]["total"], 3)
 
     def test_ssh_keys_and_type_mismatch(self):
         modulus = b"\x00\x80" + b"\x00" * 255
