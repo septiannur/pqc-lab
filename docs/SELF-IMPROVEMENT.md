@@ -236,10 +236,24 @@ Every iteration records, before implementation:
     intermediate chain; 14-cert OpenSSL set matches `openssl verify`
     errors 25/32/79, suite 96/96, CBOM pinned-schema VALID; still no
     trust/path validation claim).
-37. OpenSSH certificate inventory (`*-cert-v01@openssh.com` lines are
-    currently invisible to the SSH key parser): parse the certificate
-    blob (key type, cert type user/host, key id, principals, validity
-    window, signature key) stdlib-only; metric: fields match
-    `ssh-keygen -L` on generated user/host certificates, expired
-    certificates flagged against an injectable clock, malformed blobs
-    rejected, still no trust claim.
+37. ~~OpenSSH certificate inventory (`*-cert-v01@openssh.com` lines
+    were invisible to the SSH key parser).~~ Done 2026-12-28
+    (iteration 34; fields match `ssh-keygen -L` on 4 real user/host
+    certificates incl. critical options and always:forever, CA
+    signature verified for Ed25519/ECDSA/RSA CAs, tampered principal
+    invalid, unknown critical options flagged, PQC subject +
+    classical CA still vulnerable, suite 102/102, CBOM VALID; still
+    no CA-trust claim).
+38. OpenSSH KRL (key revocation list) inventory: parse
+    `ssh-keygen -k` generated KRLs (PROTOCOL.krl sections: revoked
+    explicit keys, cert serial ranges, key IDs, CA fingerprints) and
+    cross-check inventoried SSH certificates/keys against them;
+    metric: revocation verdicts match `ssh-keygen -Q` on generated
+    revoked/not-revoked keys and certificates, malformed KRLs
+    rejected, no trust claim beyond the file's own contents.
+39. CA trust-line matching: link inventoried SSH certificates to
+    `cert-authority` authorized_keys lines and `@cert-authority`
+    known_hosts lines by CA fingerprint + principals pattern, so an
+    inventory can say which CA lines would accept a certificate;
+    metric: matches agree with the principals/pattern rules on
+    generated lines, unmatched certificates reported as such.
