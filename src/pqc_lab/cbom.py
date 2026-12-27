@@ -146,10 +146,26 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "public_key_bytes", "signature_algorithm",
                       "signature_oid", "subject", "issuer",
                       "not_valid_before", "not_valid_after",
-                      "chain_status", "signature_status"):
+                      "chain_status", "signature_status",
+                      "basic_constraints_status",
+                      "basic_constraints_critical", "is_ca",
+                      "path_len_constraint",
+                      "max_intermediate_certificates_below",
+                      "path_len_exceeded", "key_usage_status",
+                      "key_usage_critical",
+                      "issuer_constraint_status"):
             if field in asset:
+                value = asset[field]
                 properties.append({"name": f"pqc-lab:{field.replace('_', '-')}",
-                                   "value": str(asset[field])})
+                                   "value": str(value).lower()
+                                   if isinstance(value, bool)
+                                   else str(value)})
+        for field in ("key_usage", "issuer_constraint_issues",
+                      "constraint_notes"):
+            if asset.get(field):
+                properties.append({
+                    "name": f"pqc-lab:{field.replace('_', '-')}",
+                    "value": ",".join(str(v) for v in asset[field])})
         if kind == "certificate":
             # The subject key is its own related-crypto-material
             # component so subjectPublicKeyRef points at key material,

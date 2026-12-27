@@ -35,9 +35,25 @@ signature algorithms are reported ``unverifiable_here``, never
 guessed, and a signature that does not verify is ``invalid`` even
 when name linkage linked it (a forged issuer name is exactly that).
 
+Certificates also yield basicConstraints (cA / pathLenConstraint)
+and keyUsage, each reported ``present`` / ``absent`` / ``malformed``
+(absent is never assumed CA, a duplicate or non-DER extension is
+malformed, never silently picked). When a distinct issuer's
+signature verifies, the issuer is assessed against those two
+extensions only: ``issuer_constraint_status`` is ``violated`` for a
+non-CA issuer or a keyUsage without keyCertSign, ``unknown`` when
+basicConstraints is absent/malformed, ``satisfied`` only for a CA
+issuer whose keyUsage (if present) allows certificate signing, and
+``not_checked`` for self-issued, orphan, ambiguous, invalid-signature
+or unverifiable cases. A CA certificate's pathLenConstraint is
+compared with the deepest inventoried chain of intermediate
+certificates below it (``path_len_exceeded``); the deepest
+certificate itself is a target and does not count, matching
+``openssl verify``.
+
 Honest scope: a verified signature proves the issuer key signed
 these exact bytes; it is NOT chain validation. Trust anchors,
-basicConstraints/keyUsage, name constraints, policy and revocation
+name constraints, policy and revocation
 are not checked, expiry is a separate clock comparison, and presence
 in a tree does not prove a key is in use. An unknown OID is reported
 as unknown, never guessed. Raw DER needed for verification is kept
@@ -360,6 +376,172 @@ def _extensions(tbs: list[tuple[int, bytes]], idx: int) -> dict[str, bytes]:
     return {}
 
 
+def _extensions_detailed(tbs: list[tuple[int, bytes]],
+                         idx: int) -> dict[str, list[tuple[bytes, bool]]]:
+    """{OID: [(extnValue bytes, critical), ...]} strict extension parse.
+
+    Unlike :func:`_extensions` (lax, for SAN/key identifiers), an
+    extension here must be exactly SEQUENCE { OID, [BOOLEAN critical],
+    OCTET STRING } with a DER BOOLEAN (0x00/0xFF); anything else is
+    recorded with value ``None``, which the caller treats as
+    malformed. Duplicates
+    are preserved so the caller can flag them (RFC 5280 forbids more
+    than one instance of an extension).
+    """
+    for tag, content in tbs[idx + 6:]:
+        if tag != 0xA3:
+            continue
+        try:
+            wrappers = _children(content)
+            if len(wrappers) != 1 or wrappers[0][0] != 0x30:
+                return {}
+            extensions = _children(wrappers[0][1])
+        except ValueError:
+            return {}
+        out: dict[str, list] = {}
+        for ext_tag, ext in extensions:
+            if ext_tag != 0x30:
+                continue
+            try:
+                parts = _children(ext)
+            except ValueError:
+                continue
+            if len(parts) < 2 or parts[0][0] != 0x06:
+                continue
+            try:
+                oid = _decode_oid(parts[0][1])
+            except ValueError:
+                continue
+            critical, value, ok = False, None, True
+            rest = parts[1:]
+            if rest and rest[0][0] == 0x01:  # critical BOOLEAN
+                if rest[0][1] not in (b"\x00", b"\xff"):
+                    ok = False
+                critical = rest[0][1] == b"\xff"
+                rest = rest[1:]
+            if len(rest) != 1 or rest[0][0] != 0x04:
+                ok = False
+            else:
+                value = rest[0][1]
+            out.setdefault(oid, []).append(
+                (value if ok else None, critical))
+        return out
+    return {}
+
+
+_KEY_USAGE_BITS = (
+    "digital_signature", "non_repudiation", "key_encipherment",
+    "data_encipherment", "key_agreement", "key_cert_sign", "crl_sign",
+    "encipher_only", "decipher_only",
+)
+
+
+def _ca_constraints(tbs: list[tuple[int, bytes]], idx: int) -> dict:
+    """basicConstraints (2.5.29.19) + keyUsage (2.5.29.15) fields.
+
+    Each extension is ``present`` / ``absent`` / ``malformed``;
+    malformed covers duplicates, non-DER BOOLEAN/INTEGER/BIT STRING
+    encodings, wrong tags, extra fields and trailing bytes. Values
+    are reported as encoded (e.g. a pathLenConstraint without cA is
+    kept and noted, not dropped or "fixed").
+    """
+    exts = _extensions_detailed(tbs, idx)
+    fields: dict = {}
+    notes: list[str] = []
+
+    entries = exts.get("2.5.29.19")
+    if not entries:
+        fields["basic_constraints_status"] = "absent"
+    elif len(entries) > 1 or entries[0][0] is None:
+        fields["basic_constraints_status"] = "malformed"
+        if len(entries) > 1:
+            notes.append("duplicate_basic_constraints_extension")
+    else:
+        raw, critical = entries[0]
+        try:
+            tag, content, end = _read_tlv(raw, 0)
+            if tag != 0x30 or end != len(raw):
+                raise ValueError("basicConstraints is not one SEQUENCE")
+            parts = _children(content)
+            is_ca, path_len = False, None
+            pos = 0
+            if pos < len(parts) and parts[pos][0] == 0x01:
+                if parts[pos][1] not in (b"\x00", b"\xff"):
+                    raise ValueError("cA is not a DER BOOLEAN")
+                is_ca = parts[pos][1] == b"\xff"
+                pos += 1
+            if pos < len(parts) and parts[pos][0] == 0x02:
+                raw_int = parts[pos][1]
+                if not raw_int:
+                    raise ValueError("empty pathLenConstraint INTEGER")
+                path_len = int.from_bytes(raw_int, "big", signed=True)
+                if path_len < 0:
+                    raise ValueError("negative pathLenConstraint")
+                # DER minimal encoding: no redundant leading byte.
+                if len(raw_int) > 1 and (
+                        (raw_int[0] == 0x00 and not raw_int[1] & 0x80)
+                        or (raw_int[0] == 0xFF and raw_int[1] & 0x80)):
+                    raise ValueError("non-minimal pathLenConstraint")
+                pos += 1
+            if pos != len(parts):
+                raise ValueError("extra basicConstraints fields")
+        except ValueError:
+            fields["basic_constraints_status"] = "malformed"
+        else:
+            fields["basic_constraints_status"] = "present"
+            fields["basic_constraints_critical"] = critical
+            fields["is_ca"] = is_ca
+            if path_len is not None:
+                fields["path_len_constraint"] = path_len
+                if not is_ca:
+                    notes.append("path_len_constraint_without_ca")
+
+    entries = exts.get("2.5.29.15")
+    if not entries:
+        fields["key_usage_status"] = "absent"
+    elif len(entries) > 1 or entries[0][0] is None:
+        fields["key_usage_status"] = "malformed"
+        if len(entries) > 1:
+            notes.append("duplicate_key_usage_extension")
+    else:
+        raw, critical = entries[0]
+        try:
+            tag, content, end = _read_tlv(raw, 0)
+            if tag != 0x03 or end != len(raw) or not content:
+                raise ValueError("keyUsage is not one BIT STRING")
+            unused, bits = content[0], content[1:]
+            if unused > 7 or (unused and not bits):
+                raise ValueError("bad keyUsage unused-bits count")
+            if unused and bits[-1] & ((1 << unused) - 1):
+                raise ValueError("keyUsage padding bits are not zero")
+            total_bits = len(bits) * 8 - unused
+            usages = []
+            for bit in range(total_bits):
+                if bits[bit // 8] & (0x80 >> (bit % 8)):
+                    usages.append(_KEY_USAGE_BITS[bit]
+                                  if bit < len(_KEY_USAGE_BITS)
+                                  else f"unknown_bit_{bit}")
+            # DER named-bit-list: trailing zero bits must be omitted.
+            if bits and total_bits and not (
+                    bits[(total_bits - 1) // 8]
+                    & (0x80 >> ((total_bits - 1) % 8))):
+                raise ValueError("keyUsage has trailing zero bits")
+        except ValueError:
+            fields["key_usage_status"] = "malformed"
+        else:
+            fields["key_usage_status"] = "present"
+            fields["key_usage_critical"] = critical
+            fields["key_usage"] = usages
+            if not usages:
+                notes.append("key_usage_empty")
+            if ("encipher_only" in usages or "decipher_only" in usages) \
+                    and "key_agreement" not in usages:
+                notes.append("encipher_decipher_only_without_key_agreement")
+    if notes:
+        fields["constraint_notes"] = notes
+    return fields
+
+
 def _san_dns_names(tbs: list[tuple[int, bytes]], idx: int) -> list[str]:
     """dNSName subjectAltNames from the [3] extensions, or []."""
     raw = _extensions(tbs, idx).get("2.5.29.17")
@@ -518,6 +700,7 @@ def _certificate_asset(der: bytes) -> dict:
         asset["subject_key_identifier"] = ski
     if aki:
         asset["authority_key_identifier"] = aki
+    asset.update(_ca_constraints(tbs, idx))
     sig_spans = _child_spans(parts[1][1]) if parts[1][0] == 0x30 else []
     sig_parts = [(t, c) for t, c, _raw in sig_spans]
     if sig_parts and sig_parts[0][0] == 0x06:
@@ -1083,6 +1266,114 @@ def verify_signatures(assets: list[dict]) -> list[dict]:
     return assets
 
 
+def _assess_issuer_constraints(certs: list[dict]) -> None:
+    """basicConstraints/keyUsage assessment of verified issuers.
+
+    Only a distinct issuer whose signature verified is assessed: a
+    name match, an invalid signature or an unverifiable one proves
+    nobody issued anything. Self-issued certificates are excluded --
+    a self-signed end-entity certificate is not acting as a CA for
+    another certificate (``openssl verify`` accepts it as a trust
+    anchor). Absent keyUsage restricts nothing; absent/malformed
+    basicConstraints is ``unknown``, never assumed CA. This is an
+    inventory flag over two extensions, not path validation.
+    """
+    by_fingerprint = {c["fingerprint_sha256"]: c for c in certs
+                      if c.get("fingerprint_sha256")}
+    # Verified issuer -> children edges, for pathLen evaluation.
+    children: dict[str, list[dict]] = {}
+    for cert in certs:
+        issuer_fp = cert.get("issuer_fingerprint_sha256")
+        if (cert.get("signature_status") == "verified" and issuer_fp
+                and issuer_fp != cert.get("fingerprint_sha256")):
+            children.setdefault(issuer_fp, []).append(cert)
+
+    def max_intermediates_below(root: dict) -> int:
+        # Deepest chain below root; every node on the chain except
+        # the final target counts if it is not self-issued
+        # (subject != issuer), matching RFC 5280 path-length
+        # processing and `openssl verify` (a CA certificate that is
+        # itself the deepest inventoried target does not count).
+        best = 0
+        stack = [(child, [child]) for child in
+                 children.get(root.get("fingerprint_sha256"), [])]
+        while stack:
+            node, path = stack.pop()
+            intermediates = sum(
+                1 for step in path[:-1]
+                if step.get("subject") != step.get("issuer"))
+            best = max(best, intermediates)
+            seen = {step.get("fingerprint_sha256") for step in path}
+            for child in children.get(node.get("fingerprint_sha256"), []):
+                if child.get("fingerprint_sha256") not in seen:
+                    stack.append((child, path + [child]))
+        return best
+
+    for cert in certs:
+        for field in ("issuer_constraint_status",
+                      "issuer_constraint_issues",
+                      "issuer_constraint_note",
+                      "max_intermediate_certificates_below",
+                      "path_len_exceeded"):
+            cert.pop(field, None)
+        if cert.get("is_ca") is True and "path_len_constraint" in cert:
+            below = max_intermediates_below(cert)
+            cert["max_intermediate_certificates_below"] = below
+            cert["path_len_exceeded"] = below > cert["path_len_constraint"]
+        issuer_fp = cert.get("issuer_fingerprint_sha256")
+        if (cert.get("signature_status") != "verified" or not issuer_fp
+                or issuer_fp == cert.get("fingerprint_sha256")):
+            cert["issuer_constraint_status"] = "not_checked"
+            cert["issuer_constraint_note"] = (
+                "self-issued: not acting as issuer of another "
+                "certificate in this inventory"
+                if issuer_fp
+                and issuer_fp == cert.get("fingerprint_sha256")
+                else "no distinct signature-verified issuer in this "
+                     "inventory")
+            continue
+        issuer = by_fingerprint.get(issuer_fp)
+        if issuer is None:
+            cert["issuer_constraint_status"] = "not_checked"
+            cert["issuer_constraint_note"] = (
+                "issuer certificate not in this inventory")
+            continue
+        issues: list[str] = []
+        unknown = False
+        if issuer.get("basic_constraints_status") == "present":
+            if issuer.get("is_ca") is not True:
+                issues.append("issuer_not_ca")
+        elif issuer.get("basic_constraints_status") == "malformed":
+            issues.append("issuer_basic_constraints_malformed")
+            unknown = True
+        else:
+            issues.append("issuer_basic_constraints_absent")
+            unknown = True
+        if issuer.get("key_usage_status") == "present":
+            if "key_cert_sign" not in issuer.get("key_usage", []):
+                issues.append("issuer_key_usage_without_key_cert_sign")
+        elif issuer.get("key_usage_status") == "malformed":
+            issues.append("issuer_key_usage_malformed")
+            unknown = True
+        # A definite violation outranks unknown: a non-CA issuer, or
+        # a keyUsage that forbids certificate signing, is violated
+        # however the other extension reads.
+        definite = {"issuer_not_ca",
+                    "issuer_key_usage_without_key_cert_sign"}
+        if definite & set(issues):
+            status = "violated"
+        elif unknown:
+            status = "unknown"
+        else:
+            status = "satisfied"
+        cert["issuer_constraint_status"] = status
+        if issues:
+            cert["issuer_constraint_issues"] = issues
+        cert["issuer_constraint_note"] = (
+            "signature-verified issuer assessed on basicConstraints/"
+            "keyUsage only; not path validation")
+
+
 def link_chains(assets: list[dict]) -> list[dict]:
     """Annotate certificates with issuer linkage within this inventory.
 
@@ -1103,8 +1394,10 @@ def link_chains(assets: list[dict]) -> list[dict]:
     fingerprint) are one identity. ``chain_depth`` counts hops to a
     self-issued/self-signed cert (0 for itself); it is absent for
     orphan/ambiguous/unknown and for cycles. This is still NOT chain
-    validation: no trust anchor, basicConstraints, policy or
-    revocation check is made.
+    validation: no trust anchor, name-constraint, policy or
+    revocation check is made (basicConstraints/keyUsage of a
+    signature-verified issuer are flagged, see
+    ``issuer_constraint_status``).
     """
     certs = [a for a in assets if a.get("kind") == "certificate"]
     by_subject: dict[str, dict[str, dict]] = {}
@@ -1116,7 +1409,12 @@ def link_chains(assets: list[dict]) -> list[dict]:
         for field in ("chain_status", "chain_note", "chain_depth",
                       "issuer_fingerprint_sha256",
                       "issuer_candidate_fingerprints",
-                      "signature_status", "signature_note"):
+                      "signature_status", "signature_note",
+                      "issuer_constraint_status",
+                      "issuer_constraint_issues",
+                      "issuer_constraint_note",
+                      "max_intermediate_certificates_below",
+                      "path_len_exceeded"):
             cert.pop(field, None)
         issuer = cert.get("issuer")
         if not issuer:
@@ -1155,6 +1453,7 @@ def link_chains(assets: list[dict]) -> list[dict]:
                 if parent.get("fingerprint_sha256")
                 == cert.get("fingerprint_sha256") else "linked")
     verify_signatures(assets)
+    _assess_issuer_constraints(certs)
     by_fingerprint = {c["fingerprint_sha256"]: c for c in certs
                       if c.get("fingerprint_sha256")}
     for cert in certs:
@@ -1324,7 +1623,29 @@ def inventory(root: str | Path, now=None,
                         if a.get("chain_status") == "orphan"),
                     "certificates_ambiguous_issuer": sum(
                         1 for a in assets
-                        if a.get("chain_status") == "ambiguous")},
+                        if a.get("chain_status") == "ambiguous"),
+                    "certificates_ca": sum(
+                        1 for a in assets if a.get("is_ca") is True),
+                    "certificates_not_ca": sum(
+                        1 for a in assets if a.get("is_ca") is False),
+                    "certificates_basic_constraints_absent": sum(
+                        1 for a in assets
+                        if a.get("basic_constraints_status") == "absent"),
+                    "certificates_basic_constraints_malformed": sum(
+                        1 for a in assets
+                        if a.get("basic_constraints_status") == "malformed"),
+                    "certificates_key_usage_malformed": sum(
+                        1 for a in assets
+                        if a.get("key_usage_status") == "malformed"),
+                    "certificates_issuer_constraint_violated": sum(
+                        1 for a in assets
+                        if a.get("issuer_constraint_status") == "violated"),
+                    "certificates_issuer_constraint_unknown": sum(
+                        1 for a in assets
+                        if a.get("issuer_constraint_status") == "unknown"),
+                    "certificates_path_len_exceeded": sum(
+                        1 for a in assets
+                        if a.get("path_len_exceeded") is True)},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -1333,7 +1654,11 @@ def inventory(root: str | Path, now=None,
                   "signature verified, self_issued means it did not or "
                   "could not be checked here). A verified signature is "
                   "not chain validation: no trust anchor, "
-                  "basicConstraints, policy or revocation check, and "
+                  "name-constraint, policy or revocation check; "
+                  "basicConstraints/keyUsage of a signature-verified "
+                  "issuer are flagged (issuer_constraint_status, "
+                  "path_len_exceeded), absent basicConstraints is "
+                  "unknown, never assumed CA, and "
                   "presence in a tree does not prove a key is in use. "
                   "Private-key blocks are counted, never parsed.",
     }
@@ -1371,8 +1696,13 @@ def main(argv: list[str] | None = None) -> int:
         validity = asset.get("validity_status", "")
         chain = asset.get("chain_status", "")
         signature = asset.get("signature_status", "")
+        ca = ("CA" if asset.get("is_ca") is True else
+              "not-CA" if asset.get("is_ca") is False else
+              asset.get("basic_constraints_status", ""))
+        constraint = asset.get("issuer_constraint_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
-              f"{validity:14} {chain:12} {signature:18} {asset['file']}")
+              f"{validity:14} {chain:12} {signature:18} {ca:9} "
+              f"{constraint:12} {asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 
