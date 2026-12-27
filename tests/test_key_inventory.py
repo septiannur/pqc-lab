@@ -221,6 +221,187 @@ ERIIT1GFlacjIdQFVlogMCcU64l06o63gihaTUMYwFMnTsANPY7CR4TqneA=
 """,
 }
 
+# Real throwaway CA-constraint certificates generated with OpenSSL 3.0
+# on 2026-12-28 (keys deleted, none committed): root (CA, pathlen:1,
+# keyCertSign+cRLSign) -> intermediate (CA, pathlen:0) -> sub-CA ->
+# deepleaf, plus a leaf under the intermediate; a CA:false leaf issuer
+# and its victim; a CA:true issuer whose keyUsage lacks keyCertSign
+# and its victim; a v1 no-extension self-signed cert; a v1 issuer and
+# its child; all nine keyUsage bits; an empty basicConstraints
+# SEQUENCE. `openssl verify` ground truth: leaf OK, sub-CA as target
+# OK, deepleaf fails error 25 (path length) at intermediate and root,
+# victim fails errors 79+32, kuvictim fails error 32, v1child and the
+# self-signed leaf/no-extension certs verify as trust anchors.
+_CA_CERTS = {
+    "root": """-----BEGIN CERTIFICATE-----
+MIIBgDCCASWgAwIBAgIUJQ/3N+57zTZUra81JXziHL+XTZAwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRcm9vdC5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxMDE0WhcN
+MjcxMjI3MTcxMDE0WjAcMRowGAYDVQQDDBFyb290LmV4YW1wbGUudGVzdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABMkBsf5EyIHdTPZViv9EBFgm4OWP3G30quud
+eSkRgF6zf+Mc9v4zJ7mQeMEgsxLelKU9s/Y9rnLka92hWDb5Il6jRTBDMBIGA1Ud
+EwEB/wQIMAYBAf8CAQEwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSVWpwrJMK1
+CZhfOPDiJn2oWkSU3TAKBggqhkjOPQQDAgNJADBGAiEAm1uxhKfhnlAR65eaHmQ4
+nHMS7DYXkz7fG+fRbXdkjPoCIQC2yZdI5pMKfoSG/IK4zBr70omxOoSvabwnl2Hu
+YEg2Dw==
+-----END CERTIFICATE-----
+""",
+    "inter": """-----BEGIN CERTIFICATE-----
+MIIBoTCCAUegAwIBAgIUSbY4q/3gGxsS7/1d3h7wBv6Aw+QwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRcm9vdC5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxMDE0WhcN
+MjcxMjI3MTcxMDE0WjAdMRswGQYDVQQDDBJpbnRlci5leGFtcGxlLnRlc3QwWTAT
+BgcqhkjOPQIBBggqhkjOPQMBBwNCAAQu6Bumv2w90GPpc8eQ3SoKEniWJytSGlsp
+gNZiHuycxpyz9zv2XyyfRW92INgZ8cmkdmykmrNQ5f2Yni6Fpcsko2YwZDASBgNV
+HRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwICBDAdBgNVHQ4EFgQUFDNLrzLj
+LnZ3+IrLYf1fNDqqDIcwHwYDVR0jBBgwFoAUlVqcKyTCtQmYXzjw4iZ9qFpElN0w
+CgYIKoZIzj0EAwIDSAAwRQIhAKVHkolxA9SSN60KzxNZ/N1ZfAYEaIx1NLRAB/ZU
+ILR9AiBRNK51cYZH7/CekV3d2NQL7dN2dtydrxKAlyzk3HFAtQ==
+-----END CERTIFICATE-----
+""",
+    "sub": """-----BEGIN CERTIFICATE-----
+MIIBoDCCAUagAwIBAgIUfhJyVrrfqWeNWtOWLyWtqnYdK04wCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSaW50ZXIuZXhhbXBsZS50ZXN0MB4XDTI2MTIyNzE3MTAxNFoX
+DTI3MTIyNzE3MTAxNFowGzEZMBcGA1UEAwwQc3ViLmV4YW1wbGUudGVzdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABIHj9adJoeDeUjKFn+I//vH/AdKh4gyF6Mu7
+mk3nTugOu8sFBHg/7SAHfPQicdhG0XcR3tKnu8T6OjmfURKRdHKjZjBkMBIGA1Ud
+EwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgIEMB0GA1UdDgQWBBQ7Cdjl0EMD
+HBlowrUK004QpVK2IjAfBgNVHSMEGDAWgBQUM0uvMuMudnf4isth/V80OqoMhzAK
+BggqhkjOPQQDAgNIADBFAiEA1XsjcgdTGUcFtjqmwAPXDZjqebIdbnSWv4O4N+61
+0s0CIEMU+YJAmho3bzO+ord+nU8VIcCobjMFZdb8n/+Ocf4M
+-----END CERTIFICATE-----
+""",
+    "deepleaf": """-----BEGIN CERTIFICATE-----
+MIIBuzCCAWGgAwIBAgIUIdqrLWwumSWD9v6oKkLZHB66KSkwCgYIKoZIzj0EAwIw
+GzEZMBcGA1UEAwwQc3ViLmV4YW1wbGUudGVzdDAeFw0yNjEyMjcxNzEwMjZaFw0y
+NzEyMjcxNzEwMjZaMCAxHjAcBgNVBAMMFWRlZXBsZWFmLmV4YW1wbGUudGVzdDBZ
+MBMGByqGSM49AgEGCCqGSM49AwEHA0IABII9eu6DhG9wgs2yVWTktkPp9N4v1DL+
+xyYspry2gdEu4GlZdfbmy5WrIVxtRu0AC2nLpLO5rXwbcfK6yRYYYROjfjB8MAwG
+A1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBwGA1UdEQQVMBOCEWxlYWYuZXhh
+bXBsZS50ZXN0MB0GA1UdDgQWBBQDETDoDTKrXZ+TdhAOGiZK1o3LfDAfBgNVHSME
+GDAWgBQ7Cdjl0EMDHBlowrUK004QpVK2IjAKBggqhkjOPQQDAgNIADBFAiEA8EOA
+Nki5MLoVIb5yYy24qFr7g6vjs6BENLf+hl2zmKACIET/z12LGiV6NvtK8Pt1wrXG
+b35bAY+gm6jlqmu05q7e
+-----END CERTIFICATE-----
+""",
+    "leaf": """-----BEGIN CERTIFICATE-----
+MIIBuTCCAV+gAwIBAgIUfhJyVrrfqWeNWtOWLyWtqnYdK08wCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSaW50ZXIuZXhhbXBsZS50ZXN0MB4XDTI2MTIyNzE3MTAxNFoX
+DTI3MTIyNzE3MTAxNFowHDEaMBgGA1UEAwwRbGVhZi5leGFtcGxlLnRlc3QwWTAT
+BgcqhkjOPQIBBggqhkjOPQMBBwNCAAQEJxsQic47EtWqf7zjkVe/zDwZ4nOfIhcq
+ULAPVHwjT7aFDw82102IK8XJcwROybF9LO3Rp7a+xm+ySkvpSGrQo34wfDAMBgNV
+HRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAcBgNVHREEFTATghFsZWFmLmV4YW1w
+bGUudGVzdDAdBgNVHQ4EFgQU+M38dOZ+8HsqP2Yi6TdwNwWHW7AwHwYDVR0jBBgw
+FoAUFDNLrzLjLnZ3+IrLYf1fNDqqDIcwCgYIKoZIzj0EAwIDSAAwRQIhAIDOHAxM
+lUff2GTDbKQmGpTsTnFzfcPlMCr50cautG2VAiBXwnHYKP4KCFz/1835+CQrlp2t
++7z5nYK4PK+rJ2ni1w==
+-----END CERTIFICATE-----
+""",
+    "leafissuer": """-----BEGIN CERTIFICATE-----
+MIIBojCCAUmgAwIBAgIUH0jknkG4OOk/yG91aK/U4zqjk5swCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXbGVhZmlzc3Vlci5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcx
+MDE0WhcNMjcxMjI3MTcxMDE0WjAiMSAwHgYDVQQDDBdsZWFmaXNzdWVyLmV4YW1w
+bGUudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFVEPUB6ClU3ucblxnAg
+rj8fEDYfl7SkaOyJiuFT2U2sG5yutfW/T5qkmSoZqpE2cCAC8wutgdVkCpsjqngU
+O66jXTBbMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBwGA1UdEQQVMBOC
+EWxlYWYuZXhhbXBsZS50ZXN0MB0GA1UdDgQWBBQaT4ML9+KAqT6GlM2EYbewuwUY
+VTAKBggqhkjOPQQDAgNHADBEAiAgv+zE7Le0yRvVD34uTtmDH2MD8bmPI8Vt9P1F
+AVCHdAIgdhO34z0q/ImxDerw39MSSea1G1xuyDFyZuRXBwUkIek=
+-----END CERTIFICATE-----
+""",
+    "victim": """-----BEGIN CERTIFICATE-----
+MIIBwTCCAWagAwIBAgIUXDnsoXw9NRMM8AbBz4o6GFoiTpswCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXbGVhZmlzc3Vlci5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcx
+MDE0WhcNMjcxMjI3MTcxMDE0WjAeMRwwGgYDVQQDDBN2aWN0aW0uZXhhbXBsZS50
+ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVwdWxFCFmgy7NDw2RfzRP0VY
+e5OrF0f0BYSjp1ZLoGITyZZchesP3SQcyC0jYCmK717bf9fqXuksfcl6p10cgqN+
+MHwwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwHAYDVR0RBBUwE4IRbGVh
+Zi5leGFtcGxlLnRlc3QwHQYDVR0OBBYEFNrwNWiyGKPy/T2KXC31F6Vr8ElgMB8G
+A1UdIwQYMBaAFBpPgwv34oCpPoaUzYRht7C7BRhVMAoGCCqGSM49BAMCA0kAMEYC
+IQD0AsyUqc6a8GG9BAMRA1Smlg6Uhx3tXRaKhpkLeXxilgIhAI8Sh9hCRBkYkxiG
+BLgJLsVEWb4c3E36Bnr1f7/ApBve
+-----END CERTIFICATE-----
+""",
+    "kuca": """-----BEGIN CERTIFICATE-----
+MIIBezCCASKgAwIBAgIUFGIl0L8SnTn2ushOSISbEm3b9vcwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRa3VjYS5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxMDE0WhcN
+MjcxMjI3MTcxMDE0WjAcMRowGAYDVQQDDBFrdWNhLmV4YW1wbGUudGVzdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABFL+7zBE6KsWF/uVQEKshpugCl3PTkC82duT
+GFAySl/9Aaw08lRR1YZFW3GV46m54wy0gu5dFMFmI8nosMOzfr2jQjBAMA8GA1Ud
+EwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgeAMB0GA1UdDgQWBBS4vyLSL3Jl7fi0
+J10/tC/XK6jPTDAKBggqhkjOPQQDAgNHADBEAiB/2zoJsB4cd7TtPekR87OWj/4x
+nQm+VSJxtyjk/Xxg2gIgZKRXoX9BTj5TjlMQ0OdT5gR0RLa+0pJMLKSLFbOtRw8=
+-----END CERTIFICATE-----
+""",
+    "kuvictim": """-----BEGIN CERTIFICATE-----
+MIIBvDCCAWKgAwIBAgIUK3BFAbP29PIoVKluUYdElBzMSxQwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRa3VjYS5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxMDE0WhcN
+MjcxMjI3MTcxMDE0WjAgMR4wHAYDVQQDDBVrdXZpY3RpbS5leGFtcGxlLnRlc3Qw
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARktluub4MFIUWx0FSxONSJoctY9XOQ
+72utlqJgYM29IYh0CgHIDDM1heDk7kw5SKlkR8Py42cpQ9riJd+9gx1ho34wfDAM
+BgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAcBgNVHREEFTATghFsZWFmLmV4
+YW1wbGUudGVzdDAdBgNVHQ4EFgQUwpI4nGqWDhES0CTRKpMjmzVeIfIwHwYDVR0j
+BBgwFoAUuL8i0i9yZe34tCddP7Qv1yuoz0wwCgYIKoZIzj0EAwIDSAAwRQIgKfBl
+V4v/YdsZTMFd6bHHtDR3gPhK1TMWA+nYgmVx1GYCIQCaRdqsOi0fKGmfO1Ra2G4H
+ZLEmi+hX+3DMJ6hOQHMelQ==
+-----END CERTIFICATE-----
+""",
+    "noext": """-----BEGIN CERTIFICATE-----
+MIIBNTCB2wIUTIdZPfAl/QEfUlAdt/n8BokRmNYwCgYIKoZIzj0EAwIwHTEbMBkG
+A1UEAwwSbm9leHQuZXhhbXBsZS50ZXN0MB4XDTI2MTIyNzE3MTAxNFoXDTI3MTIy
+NzE3MTAxNFowHTEbMBkGA1UEAwwSbm9leHQuZXhhbXBsZS50ZXN0MFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEa7A0vsFl/3ooIbL8/T1wTcmZ3T4m1CoPktRmt//V
+W2/577jbfbk/6ggy9Wmf0osiHaEtkwO0h2dQ0q42OXS/nTAKBggqhkjOPQQDAgNJ
+ADBGAiEA3Yzfz8lB+fecmsidSzFNyqL4klxEfUO9uZuNIEUXcwACIQDVmIu5OQOk
+pMJtJAVnxhqlaVRNNRqCa8EuWv2EM8fcvg==
+-----END CERTIFICATE-----
+""",
+    "v1ca": """-----BEGIN CERTIFICATE-----
+MIIBMTCB2QIUFwtqW80nMik9oT5UsmXnL+w/DEYwCgYIKoZIzj0EAwIwHDEaMBgG
+A1UEAwwRdjFjYS5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxNDExWhcNMjcxMjI3
+MTcxNDExWjAcMRowGAYDVQQDDBF2MWNhLmV4YW1wbGUudGVzdDBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABJ7TyQWfqgOTjlJcTVRsCkMJsKYJK9ypCteSCJpkahJy
+/RuuWRZFSARIUcnviNdcCI8iUzSvQapwlTIPtY0vSS8wCgYIKoZIzj0EAwIDRwAw
+RAIgNBtJVPp1Pir3OuOolOzE7KnzRHbfrpBQt8qUnSuPBYQCIEg1i+kAwFylwYfI
+EXczYxU7j70twCYSDhdYqVSmOm2t
+-----END CERTIFICATE-----
+""",
+    "v1child": """-----BEGIN CERTIFICATE-----
+MIIBrzCCAVWgAwIBAgIUZi6449QmO3FHftXYYB0nGkfo910wCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRdjFjYS5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTcxNDExWhcN
+MjcxMjI3MTcxNDExWjAfMR0wGwYDVQQDDBR2MWNoaWxkLmV4YW1wbGUudGVzdDBZ
+MBMGByqGSM49AgEGCCqGSM49AwEHA0IABA2KgHQi8rAvOBSrxqO+XcOGcz03waZy
+XxFbYROs6VYBhq2RfaF7Tp8WGX5Y4PfVg0WNAQvq2P2RGOdVh5HKSt6jcjBwMAwG
+A1UdEwEB/wQCMAAwHQYDVR0OBBYEFDEaluicBZDjYx7HCGIg2NhNWZHLMEEGA1Ud
+IwQ6MDihIKQeMBwxGjAYBgNVBAMMEXYxY2EuZXhhbXBsZS50ZXN0ghQXC2pbzScy
+KT2hPlSyZecv7D8MRjAKBggqhkjOPQQDAgNIADBFAiALHdG1xd8yov1mPw8XgRTn
+chdtMVrlWCh62zDkV4nAPQIhAJ2GzJewM6BhdGSyVjqJ5yfJdMvZWE7gqNiOVr4H
+sDyF
+-----END CERTIFICATE-----
+""",
+    "allku": """-----BEGIN CERTIFICATE-----
+MIIBfzCCASWgAwIBAgIUCAftphc4kSGWUpp5VOXHjbvYV4owCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSYWxsa3UuZXhhbXBsZS50ZXN0MB4XDTI2MTIyNzE3MTQxMVoX
+DTI3MTIyNzE3MTQxMVowHTEbMBkGA1UEAwwSYWxsa3UuZXhhbXBsZS50ZXN0MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkplTWkX/RLLS1tV0w+StH4rpbdCD+3M+
+KW3/UFUlOGfRGVo9SkKfIAybWYL7MH0Sw0+0GnZso1OV/0XMquu1YaNDMEEwDwYD
+VR0TAQH/BAUwAwEB/zAPBgNVHQ8BAf8EBQMDB/+AMB0GA1UdDgQWBBQxEgahsnIb
+jN43GEmINo7Je+3yajAKBggqhkjOPQQDAgNIADBFAiAhWkhQdNMUCP3HOuS7EvIh
+tyhpUeGNHXJDiPVj4RKvjgIhAKbIX1FNr373btT9egX2hssTYKtMU4fY+h7dfd5u
+tvZY
+-----END CERTIFICATE-----
+""",
+    "emptybc": """-----BEGIN CERTIFICATE-----
+MIIBbjCCARSgAwIBAgITEQNLXl9gPxoL3ixhZLAIEfayGDAKBggqhkjOPQQDAjAf
+MR0wGwYDVQQDDBRlbXB0eWJjLmV4YW1wbGUudGVzdDAeFw0yNjEyMjcxNzE0MTFa
+Fw0yNzEyMjcxNzE0MTFaMB8xHTAbBgNVBAMMFGVtcHR5YmMuZXhhbXBsZS50ZXN0
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEy1xGIkI+eC/F0lp1Xhnob49WC4C0
+zV9cJNlF0hg5dtjeQWllDHW4NVf13SjVPC2vdrQ9r3yEn0KWzHG5XPhucaMvMC0w
+DAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQUo4XENqxwndXyLpBanTLi0SAqVzUwCgYI
+KoZIzj0EAwIDSAAwRQIgPzRWYGL9PUAMlmz1UzAOW9uvaGAs7ItmLbI7DZS/520C
+IQDb0RjJTs9KwKdyI4f2hCsRksYyMscJfkTwo4DVP41YkA==
+-----END CERTIFICATE-----
+""",
+}
+
 class KeyInventoryTest(unittest.TestCase):
     def test_classical_and_pqc_spki(self):
         rsa_key = _tlv(0x30, _tlv(0x02, b"\x00" + b"\x80" + b"\x00" * 255)
@@ -655,6 +836,176 @@ class KeyInventoryTest(unittest.TestCase):
         self.assertEqual(report["summary"]["total"], 2)
         self.assertEqual(report["summary"]["quantum_vulnerable"], 1)
         self.assertEqual(report["summary"]["post_quantum"], 1)
+
+    def _ca_assets(self, names):
+        assets = []
+        for name in names:
+            found, _ = inventory_text(_CA_CERTS[name], f"{name}.pem")
+            assets.extend(found)
+        link_chains(assets)
+        return {a["file"][:-4]: a for a in assets}
+
+    def test_ca_constraints_real_openssl_set(self):
+        a = self._ca_assets(list(_CA_CERTS))
+        # Extraction matches `openssl x509 -text`.
+        self.assertEqual((a["root"]["is_ca"],
+                          a["root"]["path_len_constraint"],
+                          a["root"]["basic_constraints_critical"],
+                          a["root"]["key_usage"]),
+                         (True, 1, True, ["key_cert_sign", "crl_sign"]))
+        self.assertEqual((a["inter"]["is_ca"],
+                          a["inter"]["path_len_constraint"],
+                          a["inter"]["key_usage"]),
+                         (True, 0, ["key_cert_sign"]))
+        self.assertEqual((a["leaf"]["is_ca"], a["leaf"]["key_usage"]),
+                         (False, ["digital_signature"]))
+        self.assertEqual(a["noext"]["basic_constraints_status"], "absent")
+        self.assertEqual(a["noext"]["key_usage_status"], "absent")
+        self.assertNotIn("is_ca", a["noext"])  # absent != assumed CA
+        self.assertEqual(a["emptybc"]["is_ca"], False)  # empty SEQUENCE
+        self.assertEqual(a["allku"]["key_usage"], [
+            "digital_signature", "non_repudiation", "key_encipherment",
+            "data_encipherment", "key_agreement", "key_cert_sign",
+            "crl_sign", "encipher_only", "decipher_only"])
+        # Issuer assessment matches `openssl verify`: leaf/sub OK,
+        # victim errors 79+32, kuvictim error 32, v1 issuer unknown
+        # (openssl accepts it only as a trust anchor).
+        self.assertEqual(a["leaf"]["issuer_constraint_status"],
+                         "satisfied")
+        self.assertEqual(a["sub"]["issuer_constraint_status"],
+                         "satisfied")
+        self.assertEqual(a["victim"]["issuer_constraint_status"],
+                         "violated")
+        self.assertEqual(a["victim"]["issuer_constraint_issues"],
+                         ["issuer_not_ca",
+                          "issuer_key_usage_without_key_cert_sign"])
+        self.assertEqual(a["kuvictim"]["issuer_constraint_issues"],
+                         ["issuer_key_usage_without_key_cert_sign"])
+        self.assertEqual(a["v1child"]["issuer_constraint_status"],
+                         "unknown")
+        self.assertEqual(a["v1child"]["issuer_constraint_issues"],
+                         ["issuer_basic_constraints_absent"])
+        # Self-signed leaf / no-extension certs are not flagged as
+        # issuers of another certificate.
+        for name in ("leafissuer", "noext", "root", "kuca"):
+            self.assertEqual(a[name]["issuer_constraint_status"],
+                             "not_checked", name)
+        # PathLen: deepleaf makes sub an intermediate below both the
+        # pathlen:0 intermediate and the pathlen:1 root (openssl
+        # error 25 at both depths); sub itself has none below.
+        self.assertEqual(
+            (a["inter"]["max_intermediate_certificates_below"],
+             a["inter"]["path_len_exceeded"]), (1, True))
+        self.assertEqual(
+            (a["root"]["max_intermediate_certificates_below"],
+             a["root"]["path_len_exceeded"]), (2, True))
+        self.assertEqual(
+            (a["sub"]["max_intermediate_certificates_below"],
+             a["sub"]["path_len_exceeded"]), (0, False))
+        # Without deepleaf, sub is the deepest target: no exceedance.
+        b = self._ca_assets(["root", "inter", "sub"])
+        self.assertFalse(b["inter"]["path_len_exceeded"])
+        self.assertFalse(b["root"]["path_len_exceeded"])
+        # Orphan victim: issuer absent, nothing assessed.
+        c = self._ca_assets(["victim"])
+        self.assertEqual(c["victim"]["issuer_constraint_status"],
+                         "not_checked")
+
+    def test_ca_constraints_constructed_malformed(self):
+        empty = _tlv(0x30, b"")
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+
+        def ext(oid, value, critical=False):
+            crit = _tlv(0x01, b"\xff") if critical else b""
+            return _tlv(0x30, _oid(oid) + crit + _tlv(0x04, value))
+
+        def asset(*exts):
+            extensions = _tlv(0xA3, _tlv(0x30, b"".join(exts)))
+            text = _pem("CERTIFICATE", _cert_full(
+                _spki("1.3.101.112"), empty, validity, empty,
+                extensions=extensions))
+            found, _ = inventory_text(text, "cert.pem")
+            return found[0]
+
+        bc = "2.5.29.19"
+        ku = "2.5.29.15"
+        # pathLen without cA: kept as encoded, noted, not a CA.
+        a = asset(ext(bc, _tlv(0x30, _tlv(0x02, b"\x02"))))
+        self.assertEqual((a["is_ca"], a["path_len_constraint"]),
+                         (False, 2))
+        self.assertIn("path_len_constraint_without_ca",
+                      a["constraint_notes"])
+        # Duplicate, non-DER BOOLEAN, negative/non-minimal pathLen,
+        # extra field: all malformed, no is_ca guess.
+        good_bc = ext(bc, _tlv(0x30, _tlv(0x01, b"\xff")), critical=True)
+        for bad in (asset(good_bc, good_bc),
+                    asset(ext(bc, _tlv(0x30, _tlv(0x01, b"\x01")))),
+                    asset(ext(bc, _tlv(0x30, _tlv(0x01, b"\xff")
+                                       + _tlv(0x02, b"\xff")))),
+                    asset(ext(bc, _tlv(0x30, _tlv(0x01, b"\xff")
+                                       + _tlv(0x02, b"\x00\x01")))),
+                    asset(ext(bc, _tlv(0x30, _tlv(0x01, b"\xff")
+                                       + _tlv(0x05, b""))))):
+            self.assertEqual(bad["basic_constraints_status"],
+                             "malformed")
+            self.assertNotIn("is_ca", bad)
+        dup = asset(good_bc, good_bc)
+        self.assertIn("duplicate_basic_constraints_extension",
+                      dup["constraint_notes"])
+        # KeyUsage: keyCertSign alone, empty, unknown bit, encipher
+        # without agreement; padding/trailing-zero/duplicate malformed.
+        a = asset(ext(ku, _tlv(0x03, b"\x02\x04"), critical=True))
+        self.assertEqual(a["key_usage"], ["key_cert_sign"])
+        self.assertTrue(a["key_usage_critical"])
+        a = asset(ext(ku, _tlv(0x03, b"\x00")))
+        self.assertEqual(a["key_usage"], [])
+        self.assertIn("key_usage_empty", a["constraint_notes"])
+        a = asset(ext(ku, _tlv(0x03, b"\x06\x00\x40")))  # bit 9
+        self.assertEqual(a["key_usage"], ["unknown_bit_9"])
+        a = asset(ext(ku, _tlv(0x03, b"\x00\x01")))  # encipherOnly
+        self.assertIn("encipher_decipher_only_without_key_agreement",
+                      a["constraint_notes"])
+        for bad in (asset(ext(ku, _tlv(0x03, b"\x07\x81"))),
+                    asset(ext(ku, _tlv(0x03, b"\x00\x80\x00"))),
+                    asset(ext(ku, _tlv(0x03, b"\x08\x80"))),
+                    asset(ext(ku, _tlv(0x03, b"\x02\x04")),
+                          ext(ku, _tlv(0x03, b"\x02\x04")))):
+            self.assertEqual(bad["key_usage_status"], "malformed")
+            self.assertNotIn("key_usage", bad)
+        # No extensions at all: both absent.
+        text = _pem("CERTIFICATE", _cert_full(
+            _spki("1.3.101.112"), empty, validity, empty))
+        a = inventory_text(text, "cert.pem")[0][0]
+        self.assertEqual((a["basic_constraints_status"],
+                          a["key_usage_status"]), ("absent", "absent"))
+
+    def test_ca_constraints_summary_and_cbom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, pem in _CA_CERTS.items():
+                Path(tmp, f"{name}.pem").write_text(pem)
+            report = inventory(tmp)
+        summary = report["summary"]
+        self.assertEqual(summary["certificates_ca"], 5)
+        self.assertEqual(summary["certificates_not_ca"], 7)
+        self.assertEqual(
+            summary["certificates_basic_constraints_absent"], 2)
+        self.assertEqual(
+            summary["certificates_issuer_constraint_violated"], 2)
+        self.assertEqual(
+            summary["certificates_issuer_constraint_unknown"], 1)
+        self.assertEqual(summary["certificates_path_len_exceeded"], 2)
+        from pqc_lab.cbom import inventory_to_cbom
+        cbom = inventory_to_cbom(report)
+        props = {}
+        for comp in cbom["components"]:
+            for prop in comp.get("properties", []):
+                props.setdefault(prop["name"], set()).add(prop["value"])
+        self.assertIn("true", props["pqc-lab:is-ca"])
+        self.assertIn("violated",
+                      props["pqc-lab:issuer-constraint-status"])
+        self.assertIn("key_cert_sign", props["pqc-lab:key-usage"])
+        self.assertIn("true", props["pqc-lab:path-len-exceeded"])
 
 
 if __name__ == "__main__":
