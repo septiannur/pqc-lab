@@ -1,0 +1,78 @@
+{
+  "source": "throwaway OpenSSL 3.0.13 EC P-384 self-signed cert in /tmp (deleted, no key committed), SAN DNS:leaf.example.test,DNS:www.example.test,IP:127.0.0.1, 10-day validity",
+  "openssl_ground_truth": {
+    "subject": "C = ID, O = Contoh, CN = leaf.example.test",
+    "notBefore": "Dec 27 10:06:22 2026 GMT",
+    "notAfter": "Jan  6 10:06:22 2027 GMT",
+    "subjectAltName": "DNS:leaf.example.test, DNS:www.example.test, IP Address:127.0.0.1"
+  },
+  "asset": {
+    "algorithm": "EC P-384",
+    "oid": "1.2.840.10045.2.1",
+    "quantum_vulnerable": true,
+    "public_key_bytes": 97,
+    "curve": "P-384",
+    "kind": "certificate",
+    "issuer": "C=ID, O=Contoh, CN=leaf.example.test",
+    "subject": "C=ID, O=Contoh, CN=leaf.example.test",
+    "not_valid_before": "2026-12-27T10:06:22Z",
+    "not_valid_after": "2027-01-06T10:06:22Z",
+    "subject_alt_names": [
+      "leaf.example.test",
+      "www.example.test"
+    ],
+    "signature_algorithm": "ecdsa-with-SHA256",
+    "signature_oid": "1.2.840.10045.4.3.2",
+    "validity_status": "expiring",
+    "days_until_expiry": 9,
+    "file": "cert.pem"
+  },
+  "evaluations": [
+    {
+      "evaluated_at": "2020-01-01T00:00:00Z",
+      "validity_status": "not_yet_valid",
+      "days_until_expiry": 2562,
+      "summary": {
+        "total": 1,
+        "quantum_vulnerable": 1,
+        "post_quantum": 0,
+        "unknown": 0,
+        "private_key_blocks_skipped": 0,
+        "certificates_expired": 0,
+        "certificates_expiring": 0,
+        "certificates_not_yet_valid": 1
+      }
+    },
+    {
+      "evaluated_at": "2026-12-27T17:30:00Z",
+      "validity_status": "expiring",
+      "days_until_expiry": 9,
+      "summary": {
+        "total": 1,
+        "quantum_vulnerable": 1,
+        "post_quantum": 0,
+        "unknown": 0,
+        "private_key_blocks_skipped": 0,
+        "certificates_expired": 0,
+        "certificates_expiring": 1,
+        "certificates_not_yet_valid": 0
+      }
+    },
+    {
+      "evaluated_at": "2030-01-01T00:00:00Z",
+      "validity_status": "expired",
+      "days_until_expiry": -1091,
+      "summary": {
+        "total": 1,
+        "quantum_vulnerable": 1,
+        "post_quantum": 0,
+        "unknown": 0,
+        "private_key_blocks_skipped": 0,
+        "certificates_expired": 1,
+        "certificates_expiring": 0,
+        "certificates_not_yet_valid": 0
+      }
+    }
+  ],
+  "note": "dNSName SANs only; IP SAN intentionally not extracted. Expiry evaluated against injected clocks, not wall-clock alone."
+}

@@ -3,6 +3,64 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-27 — Iteration 30: expiry evaluation + SAN dNSNames (backlog #33)
+- Hypothesis: extracted validity bounds only help migration planning
+  if the inventory evaluates them (expired / expiring-within-N-days /
+  not-yet-valid against an injectable clock) and reports the
+  dNSName subjectAltNames a certificate actually serves.
+- Metric: boundary cases exact (notBefore instant valid, exactly
+  N days left expiring, expiry instant expiring with 0 days, one
+  second after expired, no flag when validity absent); SAN and
+  expiry match `openssl x509` ground truth on a real certificate;
+  full test suite passes.
+- Evaluation: 2026-12-27, same run.
+- Result: PASS locally — suite 84/84 (was 81). `key_inventory`
+  gains `evaluate_validity(asset, now, expiring_within_days=30)`,
+  `inventory(..., now=..., expiring_within_days=...)` with
+  `evaluated_at` + expired/expiring/not-yet-valid summary counts,
+  CLI `--now`/`--expiring-within-days`, and `subject_alt_names`
+  from the [3] extensions (dNSName only; IP/email SANs skipped).
+  Real-asset run (`research/2026-12-27-cert-expiry-san-real.json`,
+  throwaway EC P-384 cert in /tmp, deleted): SAN
+  [leaf.example.test, www.example.test] exact vs openssl, status
+  not_yet_valid at 2020, expiring (9 days) at 2026-12-27, expired
+  at 2030. Honest limits: expiry is a clock comparison, not chain/
+  revocation validation; presence != in use.
+- Publish state: iterations 29+30 are verified locally but NOT yet
+  on GitHub — the browser upload route refused again this run
+  (third refusal; no files changed on main, still iteration 28).
+  Next run retries the combined 10-file browser publish first
+  (see goal hidden_files pending-publish note); GitHub writes stay
+  browser-only per owner instruction, never the connector.
+
+## 2026-12-27 — Iteration 29: cert names/validity + DER-binary (backlog #32)
+- Hypothesis: extracting subject/issuer/validity from the DER already
+  parsed, and reading DER-binary cert/key files, completes the CBOM
+  `certificateProperties` and stops binary assets being invisible to
+  the inventory, without guessing at unparseable structures.
+- Metric: names/validity match `openssl x509` ground truth on
+  generated certs (PEM and DER); private-key-shaped and junk DER
+  rejected; CBOM still validates against the pinned official schema;
+  full test suite passes.
+- Evaluation: 2026-12-27, same run.
+- Result: PASS — suite 81/81 (was 78). `key_inventory` renders
+  RDNSequences in DER order (`C=ID, O=Contoh, OU=Ops,
+  CN=leaf.example.test`; openssl RFC2253 prints the reverse),
+  multi-valued RDNs with `+`, RFC4514-style escaping, UTF8/Printable/
+  IA5/Teletex/BMP/Universal strings, unknown attribute OIDs as OIDs;
+  UTCTime (RFC 5280 pivot, offsets converted) and GeneralizedTime to
+  ISO-8601 UTC. DER-binary read only for `.der`/`.cer`/`.crt` when one
+  SEQUENCE consumes the whole file and parses as certificate or SPKI.
+  Real-asset run (`research/2026-12-27-cert-inventory-real.json`,
+  throwaway CA+leaf in /tmp, deleted): 5/5 — RSA CA cert PEM+`.crt`,
+  EC P-384 leaf PEM+`.der`, EC SPKI `.der`; subject/issuer/dates exact
+  vs `openssl x509 -subject -issuer -dates`. CBOM
+  (`research/2026-12-27-cert-cbom.json`) fills
+  subjectName/issuerName/notValidBefore/notValidAfter and is VALID
+  against the pinned CycloneDX 1.6 schema. Honest limits: validity is
+  extracted, not evaluated (expiry flagging is backlog #33); no SAN
+  extraction yet; DER files with other suffixes still skipped.
+
 ## 2026-12-27 — Iteration 28: CBOM certificate/key assets (backlog #31)
 - Hypothesis: inventoried certificates/keys emitted as CycloneDX
   `certificate`/`related-crypto-material` components (referencing

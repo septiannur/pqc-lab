@@ -1,0 +1,83 @@
+{
+  "target": "/tmp/pqc29.zKtX4G/assets",
+  "files_scanned": 5,
+  "assets": [
+    {
+      "algorithm": "RSA",
+      "oid": "1.2.840.113549.1.1.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 270,
+      "key_bits": 2048,
+      "kind": "certificate",
+      "issuer": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "subject": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "not_valid_before": "2026-12-26T18:27:45Z",
+      "not_valid_after": "2028-12-25T18:27:45Z",
+      "signature_algorithm": "sha256WithRSAEncryption",
+      "signature_oid": "1.2.840.113549.1.1.11",
+      "file": "ca.crt"
+    },
+    {
+      "algorithm": "RSA",
+      "oid": "1.2.840.113549.1.1.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 270,
+      "key_bits": 2048,
+      "kind": "certificate",
+      "issuer": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "subject": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "not_valid_before": "2026-12-26T18:27:45Z",
+      "not_valid_after": "2028-12-25T18:27:45Z",
+      "signature_algorithm": "sha256WithRSAEncryption",
+      "signature_oid": "1.2.840.113549.1.1.11",
+      "file": "ca.pem"
+    },
+    {
+      "algorithm": "EC P-384",
+      "oid": "1.2.840.10045.2.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 97,
+      "curve": "P-384",
+      "kind": "public-key",
+      "file": "leaf-pub.der"
+    },
+    {
+      "algorithm": "EC P-384",
+      "oid": "1.2.840.10045.2.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 97,
+      "curve": "P-384",
+      "kind": "certificate",
+      "issuer": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "subject": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test",
+      "not_valid_before": "2026-12-26T18:27:45Z",
+      "not_valid_after": "2027-03-26T18:27:45Z",
+      "signature_algorithm": "sha256WithRSAEncryption",
+      "signature_oid": "1.2.840.113549.1.1.11",
+      "file": "leaf.der"
+    },
+    {
+      "algorithm": "EC P-384",
+      "oid": "1.2.840.10045.2.1",
+      "quantum_vulnerable": true,
+      "public_key_bytes": 97,
+      "curve": "P-384",
+      "kind": "certificate",
+      "issuer": "C=ID, O=Contoh CA, CN=Contoh Root",
+      "subject": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test",
+      "not_valid_before": "2026-12-26T18:27:45Z",
+      "not_valid_after": "2027-03-26T18:27:45Z",
+      "signature_algorithm": "sha256WithRSAEncryption",
+      "signature_oid": "1.2.840.113549.1.1.11",
+      "file": "leaf.pem"
+    }
+  ],
+  "summary": {
+    "total": 5,
+    "quantum_vulnerable": 5,
+    "post_quantum": 0,
+    "unknown": 0,
+    "private_key_blocks_skipped": 0
+  },
+  "caveat": "Algorithm/name/validity inventory only: no chain validation, expiry evaluation or revocation check, and presence in a tree does not prove a key is in use. Private-key blocks are counted, never parsed."
+}

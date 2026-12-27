@@ -1,0 +1,776 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:b48593da-3658-4fb0-ab25-7863db808948",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-26T18:27:46Z",
+    "component": {
+      "type": "application",
+      "bom-ref": "pqc-lab/scan-target",
+      "name": "/tmp/pqc29.zKtX4G/assets"
+    },
+    "properties": [
+      {
+        "name": "pqc-lab:readiness-score",
+        "value": ""
+      },
+      {
+        "name": "pqc-lab:caveat",
+        "value": ""
+      },
+      {
+        "name": "pqc-lab:key-inventory-summary",
+        "value": "total=5, quantum_vulnerable=5, post_quantum=0, unknown=0, private_key_blocks_skipped=0"
+      },
+      {
+        "name": "pqc-lab:key-inventory-caveat",
+        "value": "Algorithm/name/validity inventory only: no chain validation, expiry evaluation or revocation check, and presence in a tree does not prove a key is in use. Private-key blocks are counted, never parsed."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsa",
+      "name": "RSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "pke",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/0-rsa",
+      "name": "RSA subject public key (ca.crt)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/rsa"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ca.crt"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ca.crt"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2028-12-25T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha256withrsaencryption",
+      "name": "sha256WithRSAEncryption",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/0-rsa",
+      "name": "RSA certificate (ca.crt)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/0-rsa",
+          "subjectName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "issuerName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "notValidBefore": "2026-12-26T18:27:45Z",
+          "notValidAfter": "2028-12-25T18:27:45Z",
+          "certificateExtension": "crt",
+          "signatureAlgorithmRef": "crypto/algorithm/sha256withrsaencryption"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ca.crt"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ca.crt"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2028-12-25T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/1-rsa",
+      "name": "RSA subject public key (ca.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/rsa"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ca.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ca.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2028-12-25T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/1-rsa",
+      "name": "RSA certificate (ca.pem)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/1-rsa",
+          "subjectName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "issuerName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "notValidBefore": "2026-12-26T18:27:45Z",
+          "notValidAfter": "2028-12-25T18:27:45Z",
+          "certificateExtension": "pem",
+          "signatureAlgorithmRef": "crypto/algorithm/sha256withrsaencryption"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "ca.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "RSA"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "ca.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.113549.1.1.1"
+        },
+        {
+          "name": "pqc-lab:key-bits",
+          "value": "2048"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "270"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2028-12-25T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ec-p-384",
+      "name": "EC P-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "other",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:source",
+          "value": "key-inventory"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/public-key/2-ec-p-384",
+      "name": "EC P-384 public key (leaf-pub.der)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ec-p-384"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "leaf-pub.der"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "public-key"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "leaf-pub.der"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/3-ec-p-384",
+      "name": "EC P-384 subject public key (leaf.der)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ec-p-384"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "leaf.der"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "leaf.der"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2027-03-26T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/3-ec-p-384",
+      "name": "EC P-384 certificate (leaf.der)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/3-ec-p-384",
+          "subjectName": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test",
+          "issuerName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "notValidBefore": "2026-12-26T18:27:45Z",
+          "notValidAfter": "2027-03-26T18:27:45Z",
+          "certificateExtension": "der",
+          "signatureAlgorithmRef": "crypto/algorithm/sha256withrsaencryption"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "leaf.der"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "leaf.der"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2027-03-26T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate-subject-key/4-ec-p-384",
+      "name": "EC P-384 subject public key (leaf.pem)",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "crypto/algorithm/ec-p-384"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "leaf.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "leaf.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2027-03-26T18:27:45Z"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/certificate/4-ec-p-384",
+      "name": "EC P-384 certificate (leaf.pem)",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "certificateFormat": "X.509",
+          "subjectPublicKeyRef": "crypto/certificate-subject-key/4-ec-p-384",
+          "subjectName": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test",
+          "issuerName": "C=ID, O=Contoh CA, CN=Contoh Root",
+          "notValidBefore": "2026-12-26T18:27:45Z",
+          "notValidAfter": "2027-03-26T18:27:45Z",
+          "certificateExtension": "pem",
+          "signatureAlgorithmRef": "crypto/algorithm/sha256withrsaencryption"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "leaf.pem"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "pqc-lab:kind",
+          "value": "certificate"
+        },
+        {
+          "name": "pqc-lab:algorithm",
+          "value": "EC P-384"
+        },
+        {
+          "name": "pqc-lab:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "pqc-lab:file",
+          "value": "leaf.pem"
+        },
+        {
+          "name": "pqc-lab:oid",
+          "value": "1.2.840.10045.2.1"
+        },
+        {
+          "name": "pqc-lab:curve",
+          "value": "P-384"
+        },
+        {
+          "name": "pqc-lab:public-key-bytes",
+          "value": "97"
+        },
+        {
+          "name": "pqc-lab:signature-algorithm",
+          "value": "sha256WithRSAEncryption"
+        },
+        {
+          "name": "pqc-lab:signature-oid",
+          "value": "1.2.840.113549.1.1.11"
+        },
+        {
+          "name": "pqc-lab:subject",
+          "value": "C=ID, O=Contoh, OU=Ops, CN=leaf.example.test"
+        },
+        {
+          "name": "pqc-lab:issuer",
+          "value": "C=ID, O=Contoh CA, CN=Contoh Root"
+        },
+        {
+          "name": "pqc-lab:not-valid-before",
+          "value": "2026-12-26T18:27:45Z"
+        },
+        {
+          "name": "pqc-lab:not-valid-after",
+          "value": "2027-03-26T18:27:45Z"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pqc-lab/scan-target",
+      "dependsOn": [
+        "crypto/algorithm/rsa",
+        "crypto/certificate-subject-key/0-rsa",
+        "crypto/algorithm/sha256withrsaencryption",
+        "crypto/certificate/0-rsa",
+        "crypto/certificate-subject-key/1-rsa",
+        "crypto/certificate/1-rsa",
+        "crypto/algorithm/ec-p-384",
+        "crypto/public-key/2-ec-p-384",
+        "crypto/certificate-subject-key/3-ec-p-384",
+        "crypto/certificate/3-ec-p-384",
+        "crypto/certificate-subject-key/4-ec-p-384",
+        "crypto/certificate/4-ec-p-384"
+      ]
+    }
+  ]
+}
