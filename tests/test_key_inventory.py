@@ -8,7 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pqc_lab.key_inventory import (evaluate_validity, inventory,
-                                   inventory_text, link_chains)
+                                   inventory_text, link_chains,
+                                   verify_certificate_signature)
 
 
 def _len(n):
@@ -79,6 +80,146 @@ def _ssh_line(key_type, fields):
         blob += struct.pack(">I", len(field)) + field
     return f"{key_type} {base64.b64encode(blob).decode()} user@host\n"
 
+
+# Real throwaway certificates generated with OpenSSL 3.0 on 2026-12-27
+# (keys deleted, none committed): RSA root -> EC P-384 intermediate ->
+# Ed25519 leaf, an RSA-PSS-signed leaf, Ed448 and DSA self-signed, and
+# a leaf naming the intermediate as issuer but signed by a same-name
+# attacker CA. `openssl verify` accepts the real chain and rejects
+# the forged leaf against it.
+_REAL_CERTS = {
+    "root": """-----BEGIN CERTIFICATE-----
+MIIDRzCCAi+gAwIBAgIUMTgeXvjWdw39GUl8KO9SIqKQPSowDQYJKoZIhvcNAQEL
+BQAwMzELMAkGA1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDETMBEGA1UEAwwKUFFD
+MzIgUm9vdDAeFw0yNjEyMjcxNDExMDFaFw0zNjEyMjQxNDExMDFaMDMxCzAJBgNV
+BAYTAklEMQ8wDQYDVQQKDAZDb250b2gxEzARBgNVBAMMClBRQzMyIFJvb3QwggEi
+MA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDd6gODFCLTiaOe5iWTjIqmi4hd
+X4plyXJ+S/3v5DGV3F1W7RqnKlpooywA6sVZUcyHqesrh0nPZNMDVjDU6z0wA4CZ
+yumNwwjl3ueKxvdg+2+H4mWTArDlYbmrSaIxHXPSgfMDLuILF5LzekXp818+q+5D
+jWthUMmTTuKVckrpp4zhKzJI4iAZdt5V9F+5dJxhECGRfWYf6h4+qd6vSHBErt+e
+nnhI1vcqcZ42F75F1CYhXGRhjaCN/d/5OYtZZpquTQZ0V/coqz90jcAmLwgv1TFn
+CW2VFYDLPQPE7QcBIcsYRiA62607q5LIZKcO8kYgEfYwheh03x+oV1EkVNxZAgMB
+AAGjUzBRMB8GA1UdIwQYMBaAFEdsgshtSEzUUkwF77thQOADhl7lMA8GA1UdEwEB
+/wQFMAMBAf8wHQYDVR0OBBYEFEdsgshtSEzUUkwF77thQOADhl7lMA0GCSqGSIb3
+DQEBCwUAA4IBAQA7nqWtfnk87xvYCcflRtOOq3xgmhuyxmzDyylu4dYj539zcWfY
+aMKxF22Grx+eF8l06jsK1du5U7oIUNQfS+yuOsbsXY2QKQFmSpHAohg9/sJkN/iR
+TLAe3lEutO4ugtKpRlVqo28rAX/dgyOxI74rq6S5dh5mg5hO1lDpNDgLXtf5GcKz
+ohARscy3bKaFI7hphuuC3l09Vq+0rmf7TDFrMiGoSovPA9B7S4dYkZ3KvpALvCD1
+Q1lhbFSeB9oW+1APjIHugGiifwOoAsoE4HKVpj3TahherhWncDfL4K5aIzd7a8Y7
+B3iIrMkqtH1nY2K/1AK1auH1tLZUsgFTbUAz
+-----END CERTIFICATE-----
+""",
+    "inter": """-----BEGIN CERTIFICATE-----
+MIICpDCCAYygAwIBAgIUJk9Ce4aFGDjOXMdUy9QNcHJisVswDQYJKoZIhvcNAQEL
+BQAwMzELMAkGA1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDETMBEGA1UEAwwKUFFD
+MzIgUm9vdDAeFw0yNjEyMjcxNDExMDFaFw0zMTEyMjYxNDExMDFaMDsxCzAJBgNV
+BAYTAklEMQ8wDQYDVQQKDAZDb250b2gxGzAZBgNVBAMMElBRQzMyIEludGVybWVk
+aWF0ZTB2MBAGByqGSM49AgEGBSuBBAAiA2IABIweiW3QjYUJ4ZEPu2u8rYHy4Etm
+EYwvGVsRMovMdfGIwy67EQys3J+QFdlnlRjZSo4U72m0jUGPpfKPw1jWa3mn38cd
+cEvekGLY7Rl5yON/52vL88Fa+3ZBvtYGtZ5PRqNWMFQwEgYDVR0TAQH/BAgwBgEB
+/wIBADAdBgNVHQ4EFgQUZQIQu2Nwr8lbOVqkmBzlp6bjcCMwHwYDVR0jBBgwFoAU
+R2yCyG1ITNRSTAXvu2FA4AOGXuUwDQYJKoZIhvcNAQELBQADggEBABLQgshxCVSz
+GHeTUfgghxygtKDlzWjDZ3+rZ+s7E+712NsghzuRGMVcoBLZPz+sv1x8yLuB0lYp
+8UzqfUzokPoCzhTHzS4CcTYJTlxtZGoyGbXJa2aWhy0LoBKKO2D3tsnLIaXapu0+
+KdZxzVdVRZ1pK/AQPKV4RjGdJEJ2FdCl0KRZVRaFMzALdNxy23bQ4KFpSf2APVFI
+ueaQq8ek9Apy3m8scGZOfXEbu6kV+Sz8zrg3iwqky8WtECj1cfejHH4H30bNdbWx
+5L01mB9Yh77zceDGSJHzqXmg4HSneD+utqAGTt91m+Y8GwUdvhDVxMzVa3P6Lmxa
+0FZeDMA917o=
+-----END CERTIFICATE-----
+""",
+    "leaf": """-----BEGIN CERTIFICATE-----
+MIIBqTCCATCgAwIBAgIUfIdfMHWhqwfu3UYXv/q4stIScZ4wCgYIKoZIzj0EAwIw
+OzELMAkGA1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDEbMBkGA1UEAwwSUFFDMzIg
+SW50ZXJtZWRpYXRlMB4XDTI2MTIyNzE0MTEwMVoXDTI4MTIyNjE0MTEwMVowHDEa
+MBgGA1UEAwwRbGVhZi5leGFtcGxlLnRlc3QwKjAFBgMrZXADIQASPFTiaoebXhTG
+C1pQVpYSZIFifmdKnyxZHwK45pGWfqNgMF4wHAYDVR0RBBUwE4IRbGVhZi5leGFt
+cGxlLnRlc3QwHwYDVR0jBBgwFoAUZQIQu2Nwr8lbOVqkmBzlp6bjcCMwHQYDVR0O
+BBYEFIL/cZEbwdz96XPbx509ALUQry/cMAoGCCqGSM49BAMCA2cAMGQCMGe5fAVs
+uXSCw1zNjFPKFU+ODEgQ+zoX0AB5HUv2U7ovZYf6rvMRPa4EDu1JRnrnFgIwOmWC
+A0TralXI/gGf/nKX/xy3TMXslMZPIIoeyuX3oqSYx5Ytf1DYApLq7q6/JZiX
+-----END CERTIFICATE-----
+""",
+    "pssleaf": """-----BEGIN CERTIFICATE-----
+MIICcjCCASYCFCZPQnuGhRg4zlzHVMvUDXByYrFcMEEGCSqGSIb3DQEBCjA0oA8w
+DQYJYIZIAWUDBAIBBQChHDAaBgkqhkiG9w0BAQgwDQYJYIZIAWUDBAIBBQCiAwIB
+IDAzMQswCQYDVQQGEwJJRDEPMA0GA1UECgwGQ29udG9oMRMwEQYDVQQDDApQUUMz
+MiBSb290MB4XDTI2MTIyNzE0MTEwMloXDTI4MTIyNjE0MTEwMlowGzEZMBcGA1UE
+AwwQcHNzLmV4YW1wbGUudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABIgf
+nrCUZz7J3xy5MrAbPMasc910VRofHsfOwD31YhUlElQJMgAKALQEF+2NyHzLgjid
+i+YBOONsnI3E4cT1FWQwQQYJKoZIhvcNAQEKMDSgDzANBglghkgBZQMEAgEFAKEc
+MBoGCSqGSIb3DQEBCDANBglghkgBZQMEAgEFAKIDAgEgA4IBAQBlF/nfQy/+HTo4
+D1G8aLgYeluY6RUARUaiFM4jGLCs1IrAA3pMMbCv438YOgQscVE4ebhBApTk2YoT
+thbNOb6KQqLNmyA7Kko2KBLomhh6+SjRk4HpdTtMJYwEN5THqYO9AEPNourNDutg
+23q5j0M+z1MbLNrUYZ9kGcwoAchCuMqIbFwKtRPebxhZ7eUKLwW8erw/JKa2jAO4
+ScAIV4Gric8ta4d8dXR15UfmB1GdKyoD7oVtS6tQdtaQJLkbbhsa/4BQwp/ygYiH
+Xwu7T/Pj/v6pyzsHoLQ9yPL/HoIpe0p/fe9a6OsCUUhfrq8cmqtk0i10+1NZY1Fi
+4j0+JMRs
+-----END CERTIFICATE-----
+""",
+    "ed448": """-----BEGIN CERTIFICATE-----
+MIIBmjCCARqgAwIBAgIUPMYnMxlo/Zlm6RW1vCQzyordsucwBQYDK2VxMB0xGzAZ
+BgNVBAMMEmVkNDQ4LmV4YW1wbGUudGVzdDAeFw0yNjEyMjcxNDExMDJaFw0yNzEy
+MjcxNDExMDJaMB0xGzAZBgNVBAMMEmVkNDQ4LmV4YW1wbGUudGVzdDBDMAUGAytl
+cQM6AKsVBDcrS5JOLXFIEaOW2VKH7EI0upYxtPHKALD9egfDDBoCdzLirR9GUV8f
+wn3o+tceJ+JWa08MAKNTMFEwHQYDVR0OBBYEFMv4rlUlpPHIslrQvPTlEtCBJpIv
+MB8GA1UdIwQYMBaAFMv4rlUlpPHIslrQvPTlEtCBJpIvMA8GA1UdEwEB/wQFMAMB
+Af8wBQYDK2VxA3MA/510FwMS1BkT70U26N7DV4AHdG28dFofH7fXYvC9oaCkJ7NN
+5do+OKGxprQPl1YZulR8PzdTiLaAWWLwDqhbr/rMBEinNUg6xHKACOLKOzNb0MyT
+k9rLiWVCvXYcmsRDojZpNJufhdoghexp79i0nBIA
+-----END CERTIFICATE-----
+""",
+    "dsa": """-----BEGIN CERTIFICATE-----
+MIIEbzCCBB2gAwIBAgIUICSFCpJcM7fnI11B8hkdxlla/P8wCwYJYIZIAWUDBAMC
+MBsxGTAXBgNVBAMMEGRzYS5leGFtcGxlLnRlc3QwHhcNMjYxMjI3MTQxMTAyWhcN
+MjcxMjI3MTQxMTAyWjAbMRkwFwYDVQQDDBBkc2EuZXhhbXBsZS50ZXN0MIIDQjCC
+AjUGByqGSM44BAEwggIoAoIBAQCJxAimA4W10VNE4AD49XQEyB3d45RtNbmNJgwa
+ZpB86tZ7eHCsAfb/tYZzB+2DC+5UH8jOtBISjz2N/W4sPPLA0W4d39F1xILKpWas
+cafA7Kem3gbghfUQ1P5143oVe24ToDO8Tafze4rqXTe8CJpTULst2QEKZe3385eO
+GW8Lswe3CZl9wrTTK/SRby8XtYUdnjLnv5NxRXEw8GkbVI7r4fyai6gmZVDMoeQt
+b85w7gwMIACKnPdi6SYxJ65ji6Wn3w/izJUwblrRFQvEsYwJHtb3JdSwTaRox/Ry
+UuNby/F5cCoPyoMmU66PEkqgsbfNcEogVaJnUDDztrVMWxA/Ah0AjQSdcd7fgXTg
+xHCwyhAp2sjJCyZygMwV0/BoWQKCAQB8+U7QtMrjZe6PT3y8lpyYnfOpENX0WB44
+VP7yJnsxLErPNT3JfGvvx4rLe39pwTNkU4lijgJ4ixBNhiIhWpwFjhCGzsepA3my
+rlUJSxQDNwZB9dqVV7Cz7KoT9Z5XzM90EbtKDgafAJrE72PVDkeT54XYeuja2ExN
+16HNm9qyMmZgWfZObIZrM8N6/D+Iy/b+IsqSVBqJHl82VsW/mLIv6+zEuEnIrJbZ
+Hajd4o/lAj61m71/ZYRaPDOw3H0s6rJQbuUbwzTK/cvytDIc8rJVL3fsyMdVcJLo
+ktDPSw7RTKJ8G0qN3lmuiHYTgaMbvVhOjFklY83sT5BlHensmZM1A4IBBQACggEA
+dLtzicayrypBRy/um/PoEasekmM7VCHc9o4hOYcGzGz4tYvaZ4mi9fHacQW4cCp5
+sNs1gKtsm15QjUxFj/kyiN+qy4rbTwJ9P7q7W9LE0y+Cd4nFKIZzxU2aXYIemQEG
+EJmoMxt4qISRi91ssbQSgNEBg2ahbpYgUeDOvcheuy5w1BX6D5tRhSHR8sIikEI0
+nD5k6r711Fe+ou/XIx0S7t6+dad5y0AYBYmI8svztbaXRy2BHdzZpkZsssOPS5H3
+7gB9BcZxxwICRs91ID8G+hy57jh5PNN4JVwJBaveCfWaZn0vDY6ODOPf6v6NleJx
+2K5lzvCwpRz15xRXFCYmW6NTMFEwHQYDVR0OBBYEFN+MXIlt/FrdXsb6NJ3eyZPB
+aQfIMB8GA1UdIwQYMBaAFN+MXIlt/FrdXsb6NJ3eyZPBaQfIMA8GA1UdEwEB/wQF
+MAMBAf8wCwYJYIZIAWUDBAMCAz8AMDwCHBMfcdcegls8y5chcBOf1L6e5QFiSe4Y
+fyYRUOECHAx5vSJP8E9aXvELoExPTABZvxH7xPzy8PYfRzU=
+-----END CERTIFICATE-----
+""",
+    "forged": """-----BEGIN CERTIFICATE-----
+MIIBQzCByQIUGLbNgcyRhysWmrVVgRjEV1tkPJgwCgYIKoZIzj0EAwIwOzELMAkG
+A1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDEbMBkGA1UEAwwSUFFDMzIgSW50ZXJt
+ZWRpYXRlMB4XDTI2MTIyNzE0MTEyMVoXDTI4MTIyNjE0MTEyMVowHDEaMBgGA1UE
+AwwRbGVhZi5leGFtcGxlLnRlc3QwKjAFBgMrZXADIQASPFTiaoebXhTGC1pQVpYS
+ZIFifmdKnyxZHwK45pGWfjAKBggqhkjOPQQDAgNpADBmAjEA+cmVZ/2mPkZZf3fS
+hKcxLzYOn0c6vMC1Fd6SzVK+2oZskY8gizVR7usqXwRCWRo6AjEAx3SHbmYHvN/p
+RnncUcfATToHbWg7ys9MT+Z9NlcPu9OENOp8ipcwcEDHdL0nh6nV
+-----END CERTIFICATE-----
+""",
+    "attacker-ca": """-----BEGIN CERTIFICATE-----
+MIICCDCCAY6gAwIBAgIUaPSRBAD+oWGjocZN6j7YCvQPAwUwCgYIKoZIzj0EAwIw
+OzELMAkGA1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDEbMBkGA1UEAwwSUFFDMzIg
+SW50ZXJtZWRpYXRlMB4XDTI2MTIyNzE0MTEyMVoXDTI3MTIyNzE0MTEyMVowOzEL
+MAkGA1UEBhMCSUQxDzANBgNVBAoMBkNvbnRvaDEbMBkGA1UEAwwSUFFDMzIgSW50
+ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEfOTmE8BwWCz0Il/Zh9Bl
+gOvTALi4+UAQ24QqQjdWo5J76whHYkAwHYCcfdBz2LouaBzlfYcGJJYAqoGA2orS
+ZpSqkU2Pez57Dxho/18jsDraUUKIoLMTrgDfbtepjZEno1MwUTAdBgNVHQ4EFgQU
+yBnsyRv94yypjptfYirWQhcGu00wHwYDVR0jBBgwFoAUyBnsyRv94yypjptfYirW
+QhcGu00wDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNoADBlAjBVDCIFUdTo
+gfw0zxTNikjHrpgoiuzk5uRGZWhVHNQn1lxZ6f1hg+fRuKcF4XS1XdMCMQDs1ybC
+ERIIT1GFlacjIdQFVlogMCcU64l06o63gihaTUMYwFMnTsANPY7CR4TqneA=
+-----END CERTIFICATE-----
+""",
+}
 
 class KeyInventoryTest(unittest.TestCase):
     def test_classical_and_pqc_spki(self):
@@ -311,6 +452,150 @@ class KeyInventoryTest(unittest.TestCase):
         link_chains(assets)
         self.assertEqual(assets[0]["chain_status"], "unknown")
 
+
+    def _real_linked(self, names):
+        text = "".join(_REAL_CERTS[n] for n in names)
+        assets, _ = inventory_text(text, "real.pem")
+        link_chains(assets)
+        return assets
+
+    def test_signature_verification_real_openssl_chain(self):
+        assets = self._real_linked(
+            ["root", "inter", "leaf", "pssleaf", "ed448", "dsa"])
+        by_subject = {a["subject"]: a for a in assets}
+        root = by_subject["C=ID, O=Contoh, CN=PQC32 Root"]
+        self.assertEqual(root["chain_status"], "self_signed")
+        self.assertEqual(root["signature_status"], "verified")
+        self.assertEqual(root["chain_depth"], 0)
+        inter = by_subject["C=ID, O=Contoh, CN=PQC32 Intermediate"]
+        self.assertEqual(inter["chain_status"], "linked")
+        self.assertEqual(inter["signature_status"], "verified")
+        self.assertEqual(inter["chain_depth"], 1)
+        leaf = by_subject["CN=leaf.example.test"]
+        self.assertEqual(leaf["signature_status"], "verified")
+        self.assertEqual(leaf["chain_depth"], 2)
+        pss = by_subject["CN=pss.example.test"]
+        self.assertEqual(pss["signature_algorithm"], "RSASSA-PSS")
+        self.assertEqual(pss["signature_status"], "verified")
+        dsa = by_subject["CN=dsa.example.test"]
+        self.assertEqual(dsa["chain_status"], "self_signed")
+        ed448 = by_subject["CN=ed448.example.test"]
+        # Ed448 is not implemented stdlib-only: self-issued, never
+        # upgraded to self-signed on a name match alone.
+        self.assertEqual(ed448["chain_status"], "self_issued")
+        self.assertEqual(ed448["signature_status"], "unverifiable_here")
+        # Assets stay JSON-serializable (raw DER is an attribute).
+        import json
+        json.dumps(assets)
+
+    def test_signature_tampered_and_forged_rejected(self):
+        def der_of(name):
+            body = "".join(_REAL_CERTS[name].splitlines()[1:-1])
+            return bytearray(base64.b64decode(body))
+        tampered_tbs = der_of("leaf")
+        tampered_tbs[20] ^= 0x01  # inside TBSCertificate
+        tampered_sig = der_of("leaf")
+        tampered_sig[-5] ^= 0x01  # inside signatureValue
+        text = (_REAL_CERTS["root"] + _REAL_CERTS["inter"]
+                + _pem("CERTIFICATE", bytes(tampered_tbs))
+                + _pem("CERTIFICATE", bytes(tampered_sig))
+                + _REAL_CERTS["forged"])
+        assets, _ = inventory_text(text, "tampered.pem")
+        link_chains(assets)
+        leaves = [a for a in assets
+                  if a["subject"] == "CN=leaf.example.test"]
+        self.assertEqual(len(leaves), 3)
+        for leaf in leaves:  # name linkage links all three...
+            self.assertEqual(leaf["chain_status"], "linked")
+            # ...but no signature verifies under the real issuer key.
+            self.assertEqual(leaf["signature_status"], "invalid")
+
+    def test_signature_resolves_ambiguous_issuer(self):
+        assets = self._real_linked(["forged", "inter", "attacker-ca"])
+        leaf = next(a for a in assets
+                    if a["subject"] == "CN=leaf.example.test")
+        # Two certs share the issuer name; exactly one key verifies.
+        self.assertEqual(leaf["chain_status"], "linked")
+        self.assertEqual(leaf["signature_status"], "verified")
+        self.assertIn("resolved by signature", leaf["signature_note"])
+        attacker = next(a for a in assets
+                        if a["chain_status"] == "self_signed")
+        self.assertEqual(leaf["issuer_fingerprint_sha256"],
+                         attacker["fingerprint_sha256"])
+
+    def test_signature_orphan_not_checked_and_summary_counts(self):
+        assets = self._real_linked(["leaf"])
+        self.assertEqual(assets[0]["chain_status"], "orphan")
+        self.assertEqual(assets[0]["signature_status"], "not_checked")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("root", "ed448", "leaf"):
+                Path(tmp, f"{name}.pem").write_text(_REAL_CERTS[name])
+            report = inventory(tmp)
+        summary = report["summary"]
+        self.assertEqual(summary["certificates_self_signed"], 1)
+        self.assertEqual(summary["certificates_self_issued"], 1)
+        self.assertEqual(summary["certificates_signature_verified"], 1)
+        self.assertEqual(summary["certificates_signature_unverifiable"], 1)
+        self.assertEqual(summary["certificates_signature_not_checked"], 1)
+        self.assertEqual(summary["certificates_signature_invalid"], 0)
+
+    def test_signature_unverifiable_and_mismatch_cases(self):
+        # ML-DSA-signed (constructed DER): unverifiable here, not guessed.
+        name = _name([[("2.5.4.3", 0x0C, b"PQC CA")]])
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+        der = _cert_full(_spki("2.16.840.1.101.3.4.3.18", b"\x02" * 1952),
+                         name, validity, name,
+                         sig_oid="2.16.840.1.101.3.4.3.18")
+        assets, _ = inventory_text(_pem("CERTIFICATE", der), "pqc.pem")
+        link_chains(assets)
+        self.assertEqual(assets[0]["chain_status"], "self_issued")
+        self.assertEqual(assets[0]["signature_status"],
+                         "unverifiable_here")
+        # Inner TBS signature OID != outer signatureAlgorithm: invalid.
+        empty = _tlv(0x30, b"")
+        tbs = _tlv(0x30, _tlv(0xA0, _tlv(0x02, b"\x02"))
+                   + _tlv(0x02, b"\x01")
+                   + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+                   + name + validity + name + _spki("1.3.101.112"))
+        der = _tlv(0x30, tbs
+                   + _tlv(0x30, _oid("1.2.840.113549.1.1.12"))
+                   + _tlv(0x03, b"\x00\xff"))
+        assets, _ = inventory_text(_pem("CERTIFICATE", der), "mix.pem")
+        link_chains(assets)
+        self.assertEqual(assets[0]["signature_status"], "invalid")
+        self.assertIn("differs", assets[0]["signature_note"])
+        # A copied asset drops raw DER: honestly unverifiable.
+        real = self._real_linked(["root"])[0]
+        status, _note = verify_certificate_signature(
+            dict(real), b"\x30\x00")
+        self.assertEqual(status, "unverifiable_here")
+
+    def test_signature_compressed_ec_issuer_point(self):
+        # Re-encode the intermediate's P-384 point compressed; the
+        # leaf signature must still verify under the same point.
+        assets = self._real_linked(["inter", "leaf"])
+        inter, leaf = assets[0], assets[1]
+        spki = inter._spki_der
+        # SPKI ::= SEQ { alg SEQ, BIT STRING 0x00 || 0x04 || x || y }
+        point = spki[-97:]
+        self.assertEqual(point[0], 0x04)
+        x, y = point[1:49], point[49:]
+        compressed = bytes([0x02 | (y[-1] & 1)]) + x
+        def read_tlv(data, offset):
+            length = data[offset + 1]
+            header = 2
+            if length & 0x80:
+                count = length & 0x7F
+                length = int.from_bytes(
+                    data[offset + 2:offset + 2 + count], "big")
+                header = 2 + count
+            return data[offset:offset + header + length], \
+                offset + header + length
+        alg_raw, _next = read_tlv(spki, 2 if spki[1] < 0x80 else 4)
+        new_spki = _tlv(0x30, alg_raw + _tlv(0x03, b"\x00" + compressed))
+        status, _note = verify_certificate_signature(leaf, new_spki)
+        self.assertEqual(status, "verified")
 
     def test_der_binary_files(self):
         cert = _cert(_spki("1.3.101.112"))
