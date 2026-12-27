@@ -215,10 +215,20 @@ Every iteration records, before implementation:
     `openssl verify`, AKI disambiguates same-name issuers, rekeyed
     issuer orphan with note, cycles get no depth; label is
     `self_issued`, never self-signed, until signatures are verified).
-35. Signature verification for inventoried certificates where stdlib
+35. ~~Signature verification for inventoried certificates where stdlib
     allows it honestly (RSA PKCS#1 v1.5 and ECDSA/Ed25519 verify in
     pure Python, measurement/inventory only), upgrading
     `self_issued` to verified self-signed and `linked` to
     signature-checked; metric: tampered-TBS/signature falsification
     rejected, real openssl CA set verifies, PQC signatures reported
-    unverifiable-here rather than guessed.
+    unverifiable-here rather than guessed.~~ Done 2026-12-27
+    (iteration 32; RSA PKCS#1 v1.5 + PSS, ECDSA P-256/384/521/
+    secp256k1 incl. compressed points, Ed25519, DSA; 16-cert OpenSSL
+    set 11 verified / 3 invalid / 2 unverifiable, ambiguous issuer
+    resolved only by exactly-one-verifying candidate, suite 93/93).
+36. CA-constraint extraction (basicConstraints cA/pathLenConstraint,
+    keyUsage keyCertSign) so a signature-verified issuer that is not
+    a CA is flagged as such; metric: extension values match
+    `openssl x509 -text` on a root/intermediate/leaf set, a leaf used
+    as issuer is flagged, absent extensions reported absent (not
+    assumed CA), still no trust/path validation claim.
