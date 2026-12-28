@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pqc_lab.key_inventory import (check_revocation, evaluate_validity,
                                    inventory, inventory_text, link_chains,
-                                   parse_krl,
+                                   match_trust_lines, parse_krl,
                                    verify_certificate_signature)
 
 
@@ -1153,6 +1153,142 @@ def _krl(sections, comment=b"test-krl", version=7):
 
 def _ed_blob(byte):
     return _ssh_str(b"ssh-ed25519") + _ssh_str(bytes([byte]) * 32)
+
+
+# Real throwaway OpenSSH CA + certificates generated with ssh-keygen
+# 2026-12-28 (private keys deleted): user cert alice,bob; host cert
+# host1.example.com,bad.example.com,*.example.org; user cert with no
+# principals (valid for any principal, PROTOCOL.certkeys).
+_TRUST_CA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILrdf4W8lB8hgS6LjBGwDdPgXRNYOpHvMFW1nrVF8Gbf ca"
+_TRUST_USER_CERT = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIEvP0r8tDnT12ngK0BeYbceJaIhz2zRtOG4bl9J5AIpQAAAAIFjhVgXNGlozswG0RymKF9zQgajxDYQe6L5QKjiZG7G8AAAAAAAAAAIAAAABAAAACmFsaWNlLWNlcnQAAAAQAAAABWFsaWNlAAAAA2JvYgAAAAAAAAAA//////////8AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACC63X+FvJQfIYEui4wRsA3T4F0TWDqR7zBVtZ61RfBm3wAAAFMAAAALc3NoLWVkMjU1MTkAAABAj7S1Ep/4dl7mr1zRAFbqdvqdrhRm9UU70Fdl/CkbLwcdTEybXJFnErVVG37btDylwhcs/0ExBcI3uBiRMlMYBg== user"
+_TRUST_HOST_CERT = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIEgMz04XNZkG+ckWeEhU9p7Ufm+JkH6owZYLz5NCDTUrAAAAIP7VWKfGrfodFHVZkbchCifYsz/16HFu20JNUlwvpK22AAAAAAAAAAMAAAACAAAACWhvc3QtY2VydAAAADkAAAARaG9zdDEuZXhhbXBsZS5jb20AAAAPYmFkLmV4YW1wbGUuY29tAAAADSouZXhhbXBsZS5vcmcAAAAAAAAAAP//////////AAAAAAAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACC63X+FvJQfIYEui4wRsA3T4F0TWDqR7zBVtZ61RfBm3wAAAFMAAAALc3NoLWVkMjU1MTkAAABANfMMhXDdOQy2NrExN9w9umZvBjBW4U//DKfuMYy7OvL7v1uWqSFT1vQgpupyzc4bBvdYzTb+u34aMJF+57FNCg== host"
+_TRUST_ANY_CERT = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIFE8s6vd8eL7fw9v8d7qixCubUN5D4UJKmiTfa+PbkznAAAAIE0skZcsV8MmzOuh4hRtyng+pl593woa80r1zWkRbtJfAAAAAAAAAAQAAAABAAAACGFueS1jZXJ0AAAAAAAAAAAAAAAA//////////8AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACC63X+FvJQfIYEui4wRsA3T4F0TWDqR7zBVtZ61RfBm3wAAAFMAAAALc3NoLWVkMjU1MTkAAABA5JAvS8ET35BQHwwasn6J483QjUEgIdlBn1PO0fFvgq5M883px7JeihchADf1mn8sdsWeZbjNO7ibLmSYOtlQAA== user2"
+
+
+class TestSshTrustLines(unittest.TestCase):
+    def _cert(self, text, now="2026-12-28T03:00:00Z"):
+        assets, _ = inventory_text(text, "tree", now=now)
+        match_trust_lines(assets, now=now)
+        certs = [a for a in assets if a["kind"] == "ssh-certificate"]
+        self.assertEqual(len(certs), 1, assets)
+        return certs[0], assets
+
+    def test_option_prefix_parsing(self):
+        ca_type, ca_blob, _ = _TRUST_CA.split()
+        text = (
+            'restrict,command="dump \"/home\"" ' + _TRUST_CA + "\n"
+            "# " + _TRUST_CA + "\n"          # commented out: no asset
+            "  " + _TRUST_CA + "\n"          # indented bare key
+            'command="unterminated ' + _TRUST_CA + "\n"
+            'bogus-option="x" ' + _TRUST_CA + "\n")
+        assets, _ = inventory_text(text, "authorized_keys")
+        self.assertEqual(len(assets), 3, assets)
+        self.assertEqual(assets[0]["authorized_keys_options"],
+                         ["restrict", 'command=dump "/home"'])
+        self.assertNotIn("ssh_line_kind", assets[1])
+        self.assertEqual(assets[2]["unknown_authorized_keys_options"],
+                         ["bogus-option"])
+
+    def test_user_cert_trust_and_principals_restriction(self):
+        cert, _ = self._cert(
+            'cert-authority,principals="alice,carol" ' + _TRUST_CA
+            + "\n" + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"], "trusted")
+        self.assertEqual(cert["trusted_principals"], ["alice"])
+        # Restriction with no intersection: CA present, not accepting.
+        cert, _ = self._cert(
+            'cert-authority,principals="carol" ' + _TRUST_CA + "\n"
+            + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "ca_present_not_accepting")
+        # No principals restriction: CA trusted for the file owner.
+        cert, _ = self._cert("cert-authority " + _TRUST_CA + "\n"
+                             + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trusted_principals"], ["alice", "bob"])
+        # principals= without cert-authority is ignored by sshd.
+        cert, _ = self._cert('principals="alice" ' + _TRUST_CA + "\n"
+                             + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "ca_present_not_accepting")
+        # No CA line at all claims nothing about other trust stores.
+        cert, _ = self._cert(_TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"], "no_ca_line_in_tree")
+        # A host-trust (@cert-authority) line does not trust a user
+        # certificate, and vice versa (host case below).
+        cert, _ = self._cert("@cert-authority *.example.com "
+                             + _TRUST_CA + "\n" + _TRUST_USER_CERT
+                             + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "ca_present_not_accepting")
+
+    def test_any_principal_certificate(self):
+        # Zero-length principals = valid for any principal, not none.
+        cert, _ = self._cert(
+            'cert-authority,principals="alice,carol" ' + _TRUST_CA
+            + "\n" + _TRUST_ANY_CERT + "\n")
+        self.assertTrue(cert["principals_any"])
+        self.assertEqual(cert["trust_status"], "trusted")
+        self.assertEqual(cert["trusted_principals"],
+                         ["alice", "carol"])
+
+    def test_host_cert_trust_patterns(self):
+        # Negation defeats bad.example.com; *.example.org principal
+        # does not match the *.example.com pattern (ssh-keygen -F
+        # agrees on host1/bad/x.example.org for this line).
+        cert, _ = self._cert(
+            "@cert-authority *.example.com,!bad.example.com "
+            + _TRUST_CA + "\n" + _TRUST_HOST_CERT + "\n")
+        self.assertEqual(cert["trust_status"], "trusted")
+        self.assertEqual(cert["trusted_principals"],
+                         ["host1.example.com"])
+        # [host]:port pattern: acceptance depends on the port.
+        cert, _ = self._cert(
+            "@cert-authority [host1.example.com]:2222 " + _TRUST_CA
+            + "\n" + _TRUST_HOST_CERT + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "trusted_on_nonstandard_port")
+        self.assertEqual(
+            cert["trust_matches"][0]["port_restricted"], ["2222"])
+        # Hashed |1| hostname: HMAC-SHA1 over the name as written.
+        import hashlib
+        import hmac as hmac_mod
+        salt = bytes(range(20))
+        hashed = "|1|" + base64.b64encode(salt).decode() + "|" \
+            + base64.b64encode(hmac_mod.new(
+                salt, b"host1.example.com", hashlib.sha1).digest()
+            ).decode()
+        cert, _ = self._cert("@cert-authority " + hashed + " "
+                             + _TRUST_CA + "\n" + _TRUST_HOST_CERT
+                             + "\n")
+        self.assertEqual(cert["trusted_principals"],
+                         ["host1.example.com"])
+        # authorized_keys cert-authority does not trust a host cert.
+        cert, _ = self._cert("cert-authority " + _TRUST_CA + "\n"
+                             + _TRUST_HOST_CERT + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "ca_present_not_accepting")
+
+    def test_blockers_and_revoked_marker(self):
+        cert, _ = self._cert(
+            "cert-authority " + _TRUST_CA + "\n@revoked * "
+            + _TRUST_CA + "\n" + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"], "trusted_but_blocked")
+        self.assertIn("ca_revoked_marker", cert["trust_blockers"])
+        # Tampered principal: signature invalid even though the CA
+        # line trusts the (real) CA key.
+        kind, blob_b64, _c = _TRUST_USER_CERT.split()
+        blob = base64.b64decode(blob_b64).replace(b"alice", b"alicf")
+        tampered = f"{kind} {base64.b64encode(blob).decode()} x"
+        cert, _ = self._cert("cert-authority " + _TRUST_CA + "\n"
+                             + tampered + "\n")
+        self.assertEqual(cert["trust_status"], "trusted_but_blocked")
+        self.assertIn("signature_invalid", cert["trust_blockers"])
+        # Expired expiry-time on the trust line: line not counted.
+        cert, _ = self._cert(
+            'cert-authority,expiry-time="20200101000000Z" '
+            + _TRUST_CA + "\n" + _TRUST_USER_CERT + "\n")
+        self.assertEqual(cert["trust_status"],
+                         "ca_present_not_accepting")
 
 
 class TestSshKrl(unittest.TestCase):
