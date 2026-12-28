@@ -204,7 +204,19 @@ extensions and signature sections flagged, never verified;
 inventoried SSH keys/certificates are cross-checked against them
 with `revocation_status` revoked / not_revoked_by_inventoried_krl /
 not_checked, mirroring `ssh-keygen -Q` semantics including
-explicit/fingerprint matching of a certificate's subject key) are
+explicit/fingerprint matching of a certificate's subject key).
+SSH key lines are parsed structurally (known_hosts
+`@cert-authority`/`@revoked` markers with wildcard/negation/
+`[host]:port`/hashed host patterns, authorized_keys option prefixes
+with quoted values; unknown options flagged, malformed prefixes and
+commented-out keys never guessed) and each OpenSSH certificate is
+matched to CA trust lines in the same tree by CA fingerprint
+(`trust_status` trusted / trusted_on_nonstandard_port /
+trusted_but_blocked / ca_present_not_accepting / ca_revoked_marker /
+no_ca_line_in_tree, with `principals=` restrictions and host-pattern
+matching; a zero-length principals field is valid for any principal
+of the certificate type, and no trust line in the tree claims
+nothing about TrustedUserCAKeys or system known_hosts). Assets are
 classified by
 OID / key type as
 quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
@@ -246,7 +258,13 @@ iteration 35 matched KRL revocation verdicts against
 `ssh-keygen -Q` on two real `ssh-keygen -k` KRLs (serial, key-ID,
 explicit-key and SHA256-fingerprint revocations across 4 keys and
 2 certificates, CA key not revoked;
-`research/2026-12-28-ssh-krl-real.json`, CBOM schema-valid).
+`research/2026-12-28-ssh-krl-real.json`, CBOM schema-valid);
+iteration 36 matched SSH CA trust lines against `ssh-keygen -F`
+host-pattern verdicts and sshd(8) `principals=` semantics on real
+ssh-keygen certificates (user/host/any-principal all trusted for
+exactly the accepted principals, negation defeating
+bad.example.com; `research/2026-12-28-ssh-trust-lines-real.json`,
+CBOM schema-valid).
 PQC-OID
 classification is unit-tested with constructed DER, since this VM's
 OpenSSL 3.0 cannot mint ML-DSA certificates.
