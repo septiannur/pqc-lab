@@ -180,6 +180,9 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "path_len_exceeded", "key_usage_status",
                       "key_usage_critical",
                       "issuer_constraint_status", "revocation_status",
+                      "ssh_line_kind", "ssh_marker",
+                      "cert_authority_line", "revoked_marker",
+                      "principals_any", "trust_status",
                       "format_version", "krl_version", "generated_date",
                       "comment", "revoked_explicit_keys",
                       "revoked_fingerprints",
@@ -197,7 +200,12 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "extensions", "unknown_critical_options",
                       "certificate_notes", "revocation_reasons",
                       "revoked_by", "krl_notes",
-                      "explicit_key_fingerprints_sha256"):
+                      "explicit_key_fingerprints_sha256",
+                      "host_patterns", "authorized_keys_options",
+                      "unknown_authorized_keys_options",
+                      "principals_restriction", "line_notes",
+                      "trusted_principals", "trust_blockers",
+                      "trust_conditions"):
             if asset.get(field):
                 properties.append({
                     "name": f"pqc-lab:{field.replace('_', '-')}",

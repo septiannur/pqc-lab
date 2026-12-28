@@ -64,6 +64,28 @@ the subject key or the CA key is classical. A verified SSH
 certificate signature proves only internal consistency -- anyone can
 mint a CA -- never that the CA is trusted.
 
+SSH key lines are parsed structurally, not just scanned for a key
+blob: ``@cert-authority`` / ``@revoked`` known_hosts markers with
+their host-pattern lists (wildcards, negation, ``[host]:port`` and
+hashed ``|1|`` HMAC-SHA1 hostnames) and authorized_keys option
+prefixes (comma-separated, quoted values may contain spaces;
+unknown option names are flagged, a malformed prefix never guesses
+a key). ``match_trust_lines`` then links each OpenSSH certificate to
+trust lines in the same tree by CA fingerprint: a user certificate
+against ``cert-authority`` authorized_keys lines (a ``principals=``
+option restricts which certificate principals are accepted; without
+it the line trusts the CA for the account owning the file, which an
+inventory cannot name), a host certificate against
+``@cert-authority`` known_hosts lines (host patterns matched against
+the certificate's host principals). Signature-invalid,
+unknown-critical-option, expired, KRL-revoked and
+``@revoked``-marked certificates are reported
+``trusted_but_blocked``, never simply trusted. A zero-length
+principals field means the certificate is valid for *any* principal
+of its type (PROTOCOL.certkeys), not for none. Trust lines outside
+the tree (``TrustedUserCAKeys``, system known_hosts) are not seen,
+so ``no_ca_line_in_tree`` claims nothing about acceptance anywhere.
+
 OpenSSH key revocation lists (KRLs, PROTOCOL.krl) found in a tree are
 parsed strictly (magic, format version 1, header, certificate /
 explicit-key / SHA1 / SHA256 fingerprint / extension / signature
@@ -189,17 +211,6 @@ _SSH_CERT_TYPES: dict[str, str] = {
         "sk-ecdsa-sha2-nistp256@openssh.com",
     "ssh-xmss-cert-v01@openssh.com": "ssh-xmss@openssh.com",
 }
-_SSH_RE = re.compile(
-    r"^(?:@cert-authority\s+\S+\s+|\S+\s+)?"
-    r"(ssh-rsa|ssh-dss|ssh-ed25519|ssh-xmss@openssh\.com|"
-    r"ecdsa-sha2-nistp(?:256|384|521)|sk-[\w.@-]+|"
-    r"(?:ssh-rsa|ssh-dss|ssh-ed25519|ssh-xmss|"
-    r"ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519|"
-    r"sk-ecdsa-sha2-nistp256)-cert-v01@openssh\.com)"
-    r"\s+([A-Za-z0-9+/=]{20,})",
-    re.M)
-
-
 # --- minimal DER reader -------------------------------------------------
 def _read_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
     """Return (tag, content, next_offset) for one DER TLV."""
@@ -1048,7 +1059,12 @@ def _ssh_certificate_asset(cert_type: str, blob: bytes) -> dict | None:
             and valid_after > valid_before:
         notes.append("validity window is empty (after > before)")
     if not principals:
-        notes.append("no principals: valid for no user/host name")
+        # PROTOCOL.certkeys: a zero-length valid-principals field is
+        # valid for any principal of the certificate's type. (An
+        # earlier note here said the opposite; that was wrong.)
+        asset["principals_any"] = True
+        notes.append("no principals listed: valid for any principal "
+                     "of this certificate type (PROTOCOL.certkeys)")
     for field_name, options in (("critical_options", critical),
                                 ("extensions", extensions)):
         names = [name for name, _value in options]
@@ -1104,6 +1120,443 @@ def _ssh_asset(key_type: str, blob_b64: str) -> dict | None:
                    "fingerprint_sha1": hashlib.sha1(blob).hexdigest()}
     asset.update(info)
     return asset
+
+
+# --- SSH key-line structure: trust lines and option prefixes ------------
+# authorized_keys options supported by sshd(8); keywords are
+# case-insensitive. A line carrying an option sshd does not know is
+# ignored by sshd, so such a line is inventoried but never counted
+# as a trust line here.
+_AUTHORIZED_KEYS_OPTIONS = {
+    "agent-forwarding", "cert-authority", "command", "environment",
+    "expiry-time", "from", "no-agent-forwarding", "no-port-forwarding",
+    "no-pty", "no-touch-required", "no-user-rc", "no-x11-forwarding",
+    "permitlisten", "permitopen", "port-forwarding", "principals",
+    "pty", "restrict", "tunnel", "user-rc", "verify-required",
+    "x11-forwarding",
+}
+_SSH_KEY_TYPES = set(_SSH_TYPES) | set(_SSH_CERT_TYPES)
+
+
+def _first_field(line: str) -> tuple[str, str] | None:
+    """First whitespace-delimited field, honouring double quotes.
+
+    authorized_keys options permit spaces only inside double quotes
+    (a quote inside is backslash-escaped), so the options field can
+    contain spaces. Returns (field, rest) or None on an unterminated
+    quote -- a malformed prefix never guesses a key.
+    """
+    i, in_quotes = 0, False
+    while i < len(line):
+        char = line[i]
+        if in_quotes:
+            if char == "\\":
+                i += 1
+            elif char == '"':
+                in_quotes = False
+        elif char == '"':
+            in_quotes = True
+        elif char in " \t":
+            break
+        i += 1
+    if in_quotes:
+        return None
+    return line[:i], line[i:].strip()
+
+
+def _split_options(field: str) -> list[str] | None:
+    """Comma-split an options field outside double quotes."""
+    parts, current, in_quotes = [], [], False
+    i = 0
+    while i < len(field):
+        char = field[i]
+        if in_quotes and char == "\\" and i + 1 < len(field):
+            current.append(field[i:i + 2])
+            i += 2
+            continue
+        if char == '"':
+            in_quotes = not in_quotes
+        if char == "," and not in_quotes:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    if in_quotes:
+        return None
+    parts.append("".join(current))
+    return parts
+
+
+def _parse_authorized_keys_options(field: str) -> list[dict] | None:
+    """[{name, value|None}] or None when the prefix is malformed."""
+    segments = _split_options(field)
+    if segments is None:
+        return None
+    options = []
+    for segment in segments:
+        if not segment:
+            return None  # empty option (,, or trailing comma)
+        name, sep, raw_value = segment.partition("=")
+        name = name.strip().lower()
+        if not name or any(c in name for c in ' \t"'):
+            return None
+        value = None
+        if sep:
+            if raw_value.startswith('"'):
+                if len(raw_value) < 2 or not raw_value.endswith('"'):
+                    return None
+                value = raw_value[1:-1].replace('\\"', '"') \
+                    .replace("\\\\", "\\")
+            elif '"' in raw_value:
+                return None
+            else:
+                value = raw_value
+        options.append({"name": name, "value": value})
+    return options
+
+
+def _looks_like_options(field: str) -> bool:
+    """Options prefix vs known_hosts hostname-pattern field.
+
+    A field carrying ``=`` or made only of known option names is an
+    authorized_keys options prefix; anything else is a hostname
+    pattern list. (A hostname pattern never contains ``=``.)
+    """
+    if "=" in field:
+        return True
+    segments = _split_options(field)
+    return bool(segments) and all(
+        segment.lower() in _AUTHORIZED_KEYS_OPTIONS
+        for segment in segments)
+
+
+def _annotate_line_context(asset: dict, context: dict) -> None:
+    asset.update(context)
+    notes = asset.setdefault("line_notes", [])
+    options = context.get("_options") or []
+    if options:
+        asset["authorized_keys_options"] = [
+            o["name"] if o["value"] is None
+            else f"{o['name']}={o['value']}" for o in options]
+        unknown = sorted({o["name"] for o in options
+                          if o["name"] not in _AUTHORIZED_KEYS_OPTIONS})
+        if unknown:
+            asset["unknown_authorized_keys_options"] = unknown
+            notes.append("unknown authorized_keys option(s) "
+                         + ", ".join(unknown)
+                         + ": sshd ignores such a key line")
+        names = [o["name"] for o in options]
+        asset["cert_authority_line"] = "cert-authority" in names
+        principals = [o["value"] for o in options
+                      if o["name"] == "principals"]
+        if principals:
+            if len(principals) > 1 or "cert-authority" in names \
+                    and names.count("cert-authority") > 1:
+                notes.append("duplicate principals/cert-authority "
+                             "option: trust effect not guessed")
+                asset["trust_line_malformed"] = True
+            restriction: list[str] = []
+            for value in principals:
+                restriction.extend(
+                    p for p in (value or "").split(",") if p)
+            asset["principals_restriction"] = restriction
+            if not asset["cert_authority_line"]:
+                notes.append("principals option without cert-authority "
+                             "is ignored by sshd")
+            elif not restriction:
+                notes.append("principals restriction is empty: no "
+                             "certificate principal can match it")
+    if context.get("ssh_marker") == "cert-authority":
+        asset["cert_authority_line"] = True
+    if context.get("ssh_marker") == "revoked":
+        asset["revoked_marker"] = True
+    if not notes:
+        asset.pop("line_notes", None)
+    asset.pop("_options", None)
+
+
+def _parse_ssh_line(line: str) -> tuple[str, str, dict] | None:
+    """(key_type, blob_b64, context) for one SSH key line, or None.
+
+    Bare ``type blob``, known_hosts ``[@marker] patterns type blob``
+    and authorized_keys ``options type blob`` forms. Comment and
+    blank lines carry no asset (a commented-out key is not a key in
+    use, however the old regex scan counted it).
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    first = _first_field(stripped)
+    if first is None:
+        return None
+    field, rest = first
+    context: dict = {}
+    if field.startswith("@"):
+        marker = field[1:]
+        if marker not in ("cert-authority", "revoked"):
+            return None  # unknown marker: OpenSSH ignores the line
+        patterns_field, rest = (rest.split(None, 1) + [""])[:2] \
+            if rest else ("", "")
+        if not patterns_field:
+            return None
+        context = {"ssh_line_kind": "known_hosts", "ssh_marker": marker,
+                   "host_patterns": patterns_field.split(",")}
+    elif field not in _SSH_KEY_TYPES:
+        # Prefix field: options or hostname patterns, then the type.
+        if _looks_like_options(field):
+            options = _parse_authorized_keys_options(field)
+            if options is None:
+                return None
+            context = {"ssh_line_kind": "authorized_keys",
+                       "_options": options}
+        else:
+            context = {"ssh_line_kind": "known_hosts",
+                       "host_patterns": field.split(",")}
+    parts = rest.split(None, 1) if context else stripped.split(None, 1)
+    if len(parts) < 2:
+        return None
+    key_type, remainder = parts
+    if key_type not in _SSH_KEY_TYPES:
+        return None
+    blob = remainder.split(None, 1)[0]
+    if len(blob) < 20:
+        return None
+    return key_type, blob, context
+
+
+def _match_pattern(pattern: str, value: str) -> bool:
+    """OpenSSH match_pattern: ``*`` any run, ``?`` one character."""
+    p = v = 0
+    star_p = star_v = -1
+    while v < len(value):
+        if p < len(pattern) and pattern[p] in "?":
+            p, v = p + 1, v + 1
+        elif p < len(pattern) and pattern[p] == "*":
+            star_p, star_v = p, v
+            p += 1
+        elif p < len(pattern) and pattern[p] == value[v]:
+            p, v = p + 1, v + 1
+        elif star_p >= 0:
+            p, star_v = star_p + 1, star_v + 1
+            v = star_v
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
+
+
+def _host_pattern_match(patterns: list[str], hostname: str) -> str:
+    """Match a hostname against a known_hosts pattern list.
+
+    Returns ``match``, ``port_restricted:<port>`` (only a
+    ``[host]:port`` pattern matched, so acceptance depends on the
+    connection port), or ``no_match``. Semantics measured against
+    ``ssh-keygen -F`` (OpenSSH 9.6): ``*``/``?`` wildcards,
+    case-insensitive, a negated match defeats the whole line, and a
+    hashed ``|1|salt|hash`` entry is HMAC-SHA1 over the hostname
+    exactly as written (case-sensitive).
+    """
+    if len(patterns) == 1 and patterns[0].startswith("|1|"):
+        try:
+            _empty, _ver, salt_b64, hash_b64 = patterns[0].split("|")
+            salt = base64.b64decode(salt_b64, validate=True)
+            expected = base64.b64decode(hash_b64, validate=True)
+        except (ValueError, binascii.Error):
+            return "no_match"
+        digest = hmac.new(salt, hostname.encode(), hashlib.sha1).digest()
+        return "match" if hmac.compare_digest(digest, expected) \
+            else "no_match"
+    # A "[host]:port" lookup name (the form ssh-keygen -F takes)
+    # pins the port, so a port pattern then matches outright.
+    lookup_port = None
+    if hostname.startswith("[") and "]:" in hostname:
+        hostname, _sep, lookup_port = hostname[1:].partition("]:")
+    positive = port_restricted = None
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        body = pattern[1:] if negated else pattern
+        port = None
+        if body.startswith("[") and "]:" in body:
+            body, _sep, port = body[1:].partition("]:")
+        if _match_pattern(body.lower(), hostname.lower()):
+            if negated:
+                if port is None or port == lookup_port:
+                    return "no_match"
+            elif port is None or port == lookup_port:
+                positive = True
+            elif lookup_port is None:
+                port_restricted = port
+    if positive:
+        return "match"
+    if port_restricted is not None:
+        return f"port_restricted:{port_restricted}"
+    return "no_match"
+
+
+def _expiry_time_passed(value: str | None, moment: datetime) -> bool:
+    """expiry-time option vs ``moment``; only Z (UTC) forms judged.
+
+    Without the Z suffix sshd reads the time in the server's local
+    timezone, which an inventory cannot know, so it is not judged.
+    """
+    if not value or not value.endswith("Z"):
+        return False
+    digits = value[:-1]
+    for fmt in ("%Y%m%d%H%M%S", "%Y%m%d%H%M", "%Y%m%d"):
+        try:
+            expiry = datetime.strptime(digits, fmt) \
+                .replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        return moment >= expiry
+    return False
+
+
+def match_trust_lines(assets: list[dict], now=None) -> list[dict]:
+    """Link SSH certificates to CA trust lines present in the tree.
+
+    Annotates each ssh-certificate with ``trust_status``
+    (``trusted`` / ``trusted_on_nonstandard_port`` /
+    ``trusted_but_blocked`` / ``ca_present_not_accepting`` /
+    ``ca_revoked_marker`` / ``no_ca_line_in_tree``),
+    ``trusted_principals``, ``trust_matches`` and any
+    ``trust_blockers`` / ``trust_conditions``. Only lines in this
+    inventory are considered: no match here proves nothing about
+    TrustedUserCAKeys or system known_hosts acceptance.
+    """
+    moment = _coerce_now(now) if now is not None \
+        else datetime.now(timezone.utc)
+    plain = [a for a in assets if a.get("kind") == "ssh-public-key"]
+    revoked_fingerprints = {
+        a["fingerprint_sha256"] for a in plain if a.get("revoked_marker")}
+    for asset in plain:
+        if asset.get("fingerprint_sha256") in revoked_fingerprints \
+                and not asset.get("revoked_marker"):
+            asset["revoked_marker_elsewhere"] = True
+    trust_lines = [
+        a for a in plain if a.get("cert_authority_line")
+        and not a.get("unknown_authorized_keys_options")
+        and not a.get("trust_line_malformed")
+        and not any(_expiry_time_passed(
+            o.split("=", 1)[1] if "=" in o else None, moment)
+            for o in a.get("authorized_keys_options", [])
+            if o.startswith("expiry-time="))]
+    for cert in (a for a in assets if a.get("kind") == "ssh-certificate"):
+        blockers: list[str] = []
+        if cert.get("signature_status") == "invalid":
+            blockers.append("signature_invalid")
+        if cert.get("unknown_critical_options"):
+            blockers.append("unknown_critical_options")
+        if cert.get("validity_status") in ("expired", "not_yet_valid"):
+            blockers.append(cert["validity_status"])
+        if cert.get("revocation_status") == "revoked":
+            blockers.append("krl_revoked")
+        if cert.get("ca_fingerprint_sha256") in revoked_fingerprints:
+            blockers.append("ca_revoked_marker")
+        if cert.get("subject_key_fingerprint_sha256") \
+                in revoked_fingerprints:
+            blockers.append("subject_key_revoked_marker")
+        matches: list[dict] = []
+        conditions: list[str] = []
+        trusted: list[str] = []
+        ca_lines = [a for a in trust_lines
+                    if a.get("fingerprint_sha256")
+                    == cert.get("ca_fingerprint_sha256")]
+        for line in ca_lines:
+            kind = line.get("ssh_line_kind")
+            if cert.get("cert_type") == "user" \
+                    and kind == "authorized_keys":
+                restriction = line.get("principals_restriction")
+                if restriction is None:
+                    accepted = list(cert.get("principals") or ["*"])
+                    basis = "cert_authority_no_principals_restriction"
+                elif cert.get("principals_any"):
+                    accepted = list(restriction)
+                    basis = "any_principal_certificate"
+                else:
+                    accepted = [p for p in cert.get("principals", [])
+                                if p in restriction]
+                    basis = "principals_intersection"
+                if not accepted:
+                    continue
+                line_options = line.get("authorized_keys_options", [])
+                if any(o.startswith("from=") for o in line_options):
+                    conditions.append("from_pattern_restriction")
+                line_command = next(
+                    (o.split("=", 1)[1] for o in line_options
+                     if o.startswith("command=")), None)
+                cert_command = (cert.get("critical_option_values")
+                                or {}).get("force-command")
+                if line_command is not None and cert_command is not None \
+                        and line_command != cert_command:
+                    blockers.append("forced_command_mismatch")
+                elif line_command is not None:
+                    conditions.append("forced_command_on_line")
+                matches.append({"file": line.get("file", ""),
+                                "line_kind": kind, "basis": basis,
+                                "accepted_principals": accepted})
+                trusted.extend(p for p in accepted if p not in trusted)
+            elif cert.get("cert_type") == "host" \
+                    and kind == "known_hosts":
+                patterns = line.get("host_patterns", [])
+                accepted, ports, plain_match = [], [], False
+                candidates = cert.get("principals") or []
+                for principal in candidates:
+                    verdict = _host_pattern_match(patterns, principal)
+                    if verdict == "match":
+                        plain_match = True
+                        accepted.append(principal)
+                    elif verdict.startswith("port_restricted:"):
+                        ports.append(verdict.split(":", 1)[1])
+                        accepted.append(principal)
+                if cert.get("principals_any"):
+                    # Valid for any hostname: the pattern list itself
+                    # decides which hostnames the line accepts.
+                    accepted = ["*"]
+                if not accepted:
+                    continue
+                entry = {"file": line.get("file", ""),
+                         "line_kind": kind,
+                         "basis": "host_pattern_match",
+                         "host_patterns": patterns,
+                         "accepted_principals": accepted}
+                if ports and not plain_match \
+                        and not cert.get("principals_any"):
+                    entry["port_restricted"] = sorted(set(ports))
+                if any("*" in p or "?" in p for p in candidates):
+                    entry["wildcard_principal"] = True
+                    conditions.append(
+                        "wildcard_principal_exact_hostname_decides")
+                matches.append(entry)
+                trusted.extend(p for p in accepted if p not in trusted)
+        cert["trust_matches"] = matches
+        if trusted:
+            cert["trusted_principals"] = trusted
+        if conditions:
+            cert["trust_conditions"] = sorted(set(conditions))
+        if blockers:
+            cert["trust_blockers"] = sorted(set(blockers))
+        port_only = bool(matches) and all(
+            m.get("port_restricted") for m in matches)
+        if matches and blockers:
+            status = "trusted_but_blocked"
+        elif matches and port_only:
+            status = "trusted_on_nonstandard_port"
+        elif matches:
+            status = "trusted"
+        elif "ca_revoked_marker" in blockers \
+                or "subject_key_revoked_marker" in blockers:
+            status = "ca_revoked_marker"
+        elif ca_lines or any(
+                a.get("fingerprint_sha256")
+                == cert.get("ca_fingerprint_sha256") for a in plain):
+            status = "ca_present_not_accepting"
+        else:
+            status = "no_ca_line_in_tree"
+        cert["trust_status"] = status
+    return assets
 
 
 # --- OpenSSH key revocation lists (PROTOCOL.krl) ------------------------
@@ -2204,9 +2657,15 @@ def inventory_text(text: str, source: str, now=None,
             evaluate_validity(asset, now, expiring_within_days)
         asset["file"] = source
         assets.append(asset)
-    for match in _SSH_RE.finditer(text):
-        asset = _ssh_asset(match.group(1), match.group(2))
+    for line in text.splitlines():
+        parsed = _parse_ssh_line(line)
+        if parsed is None:
+            continue
+        key_type, blob_b64, context = parsed
+        asset = _ssh_asset(key_type, blob_b64)
         if asset:
+            if context:
+                _annotate_line_context(asset, context)
             if now is not None and asset.get("kind") == "ssh-certificate":
                 evaluate_validity(asset, now, expiring_within_days)
             asset["file"] = source
@@ -2284,6 +2743,7 @@ def inventory(root: str | Path, now=None,
         private_skipped += skipped
     link_chains(assets)
     check_revocation(assets)
+    match_trust_lines(assets, now=moment)
     # Strip internal bitmap integers from the serialized report;
     # matching above already used them exactly.
     assets = [_public_krl(a) if a.get("kind") == "ssh-krl" else a
@@ -2399,7 +2859,25 @@ def inventory(root: str | Path, now=None,
                         "not_revoked_by_inventoried_krl"),
                     "ssh_assets_revocation_not_checked": sum(
                         1 for a in assets
-                        if a.get("revocation_status") == "not_checked")},
+                        if a.get("revocation_status") == "not_checked"),
+                    "ssh_trust_lines": sum(
+                        1 for a in assets
+                        if a.get("cert_authority_line")),
+                    "ssh_revoked_marker_lines": sum(
+                        1 for a in assets if a.get("revoked_marker")),
+                    "ssh_certificates_trusted": sum(
+                        1 for a in assets
+                        if a.get("trust_status") == "trusted"),
+                    "ssh_certificates_trusted_but_blocked": sum(
+                        1 for a in assets
+                        if a.get("trust_status") == "trusted_but_blocked"),
+                    "ssh_certificates_ca_present_not_accepting": sum(
+                        1 for a in assets
+                        if a.get("trust_status")
+                        == "ca_present_not_accepting"),
+                    "ssh_certificates_no_ca_line_in_tree": sum(
+                        1 for a in assets
+                        if a.get("trust_status") == "no_ca_line_in_tree")},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -2423,6 +2901,12 @@ def inventory(root: str | Path, now=None,
                   "(revocation_status); not_revoked_by_inventoried_krl "
                   "means only these KRLs were checked, and a KRL "
                   "signature section is flagged, never verified. "
+                  "SSH certificates are matched to cert-authority "
+                  "trust lines in this tree only (trust_status); "
+                  "no_ca_line_in_tree says nothing about "
+                  "TrustedUserCAKeys or system known_hosts, and a "
+                  "zero-length principals field is valid for any "
+                  "principal of the certificate type. "
                   "Private-key blocks are counted, never parsed.",
     }
 
@@ -2464,9 +2948,11 @@ def main(argv: list[str] | None = None) -> int:
               asset.get("basic_constraints_status", ""))
         constraint = asset.get("issuer_constraint_status", "")
         revocation = asset.get("revocation_status", "")
+        trust = asset.get("trust_status", "")
         print(f"{flag:10} {asset['algorithm']:28} {asset['kind']:15} "
               f"{validity:14} {chain:12} {signature:18} {ca:9} "
-              f"{constraint:12} {revocation:34} {asset['file']}")
+              f"{constraint:12} {revocation:34} {trust:28} "
+              f"{asset['file']}")
     return 1 if report["summary"]["quantum_vulnerable"] else 0
 
 
