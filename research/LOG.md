@@ -3,6 +3,55 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-28 — Iteration 36: SSH CA trust-line matching + option prefixes (backlog #39+#40)
+- Hypothesis: structural SSH key-line parsing (known_hosts markers
+  and host patterns, authorized_keys option prefixes with quoted
+  values) plus CA-fingerprint matching with principals/host-pattern
+  rules says which inventoried SSH certificates a trust line in the
+  tree would accept, and which are merely present-but-not-accepted
+  or trusted-but-blocked.
+- Metric: host-pattern verdicts match `ssh-keygen -F` (OpenSSH 9.6)
+  across wildcard/negation/`?`/case/`[host]:port`/hashed lines;
+  `principals=` semantics per sshd(8); malformed prefixes and
+  commented-out keys never guessed; CBOM validates against the
+  pinned official schema; full suite passes.
+- Evaluation: 2026-12-28, same run (deep mode).
+- Result: PASS — suite 111/111 (was 106).
+  `key_inventory._parse_ssh_line` replaces the regex scan (which
+  also counted commented-out keys and missed indented ones);
+  `match_trust_lines` annotates `trust_status` trusted /
+  trusted_on_nonstandard_port / trusted_but_blocked /
+  ca_present_not_accepting / ca_revoked_marker / no_ca_line_in_tree
+  with trusted principals, matches, blockers (invalid signature,
+  unknown critical options, expired/not-yet-valid, KRL-revoked,
+  @revoked CA/subject key, forced-command mismatch) and conditions
+  (from= restriction, wildcard host principal). Measured before
+  coding: negation defeats the whole known_hosts line,
+  `[host]:2222` matches only that port form, patterns are
+  case-insensitive but hashed `|1|` HMAC-SHA1 is over the name
+  exactly as written, and ssh-keygen -H leaves @cert-authority
+  lines unhashed. Label correction: a zero-length principals
+  field is valid for *any* principal of the certificate type
+  (PROTOCOL.certkeys) — iteration 34's note said the opposite;
+  now `principals_any` and the trust matcher accepts such a
+  certificate for a `principals=` restriction's listed names.
+  Real-asset run (`research/2026-12-28-ssh-trust-lines-real.json`,
+  throwaway ssh-keygen CA + user/host/any-principal certificates,
+  private keys deleted): all 3 trusted for exactly the accepted
+  principals (alice; host1.example.com with bad.example.com
+  negated, matching the `ssh-keygen -F` matrix in the file;
+  alice+carol for the any-principal certificate), CBOM VALID
+  against the pinned CycloneDX 1.6 schema. Honest limits: only
+  trust lines in the tree are matched — TrustedUserCAKeys /
+  AuthorizedPrincipalsFile / system known_hosts are not seen
+  (backlog #41), so no_ca_line_in_tree claims nothing about
+  acceptance anywhere; the account owning an authorized_keys file
+  cannot be named from a tree; expiry-time without Z is not judged
+  (server-local timezone unknown); wildcard host principals report
+  overlap, the exact hostname decides.
+- Publish state: iteration 35 verified on main (e39ee5b) at run
+  start; iteration 36 publish follows in the same run.
+
 ## 2026-12-28 — Iteration 35: OpenSSH KRL inventory + revocation cross-check (backlog #38)
 - Hypothesis: strict PROTOCOL.krl parsing (header, certificate
   serial list/range/bitmap + key-ID sections scoped by CA

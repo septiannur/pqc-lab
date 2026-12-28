@@ -1,0 +1,301 @@
+{
+  "target": "/tmp/pqc-trust-final/tree",
+  "evaluated_at": "2026-12-28T03:00:00Z",
+  "expiring_within_days": 30,
+  "files_scanned": 5,
+  "assets": [
+    {
+      "kind": "ssh-certificate",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519-cert-v01@openssh.com",
+      "subject_ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "subject_quantum_vulnerable": true,
+      "ca_algorithm": "Ed25519",
+      "ca_ssh_type": "ssh-ed25519",
+      "ca_quantum_vulnerable": true,
+      "ca_fingerprint_sha256": "SHA256:ZUNnlb6YCjjGCCsW19XRbNLWL9G4ad/OB6s+lwalgiM",
+      "certificate_fingerprint_sha256": "a64e7034ac829ff6f477f71c0d815946bbcb7928e1354fea9fc41ec7130f1fb3",
+      "serial": 2,
+      "cert_type": "user",
+      "key_id": "alice-cert",
+      "principals": [
+        "alice",
+        "bob"
+      ],
+      "signature_algorithm": "ssh-ed25519",
+      "key_bits": 256,
+      "subject_key_fingerprint_sha256": "SHA256:yAxrr6io+GHAD/uwh2vwmmqR0Js2juD/CNiFaxDjtY0",
+      "subject_key_fingerprint_sha1": "06d74d562955a108198b69a95db72a13768b6708",
+      "critical_options": [],
+      "extensions": [
+        "permit-X11-forwarding",
+        "permit-agent-forwarding",
+        "permit-port-forwarding",
+        "permit-pty",
+        "permit-user-rc"
+      ],
+      "signature_status": "verified",
+      "signature_note": "signature verifies under the embedded CA key",
+      "file": "alice-cert.pub",
+      "revocation_status": "not_checked",
+      "trust_matches": [
+        {
+          "file": "authorized_keys",
+          "line_kind": "authorized_keys",
+          "basis": "principals_intersection",
+          "accepted_principals": [
+            "alice"
+          ]
+        }
+      ],
+      "trusted_principals": [
+        "alice"
+      ],
+      "trust_status": "trusted"
+    },
+    {
+      "kind": "ssh-certificate",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519-cert-v01@openssh.com",
+      "subject_ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "subject_quantum_vulnerable": true,
+      "ca_algorithm": "Ed25519",
+      "ca_ssh_type": "ssh-ed25519",
+      "ca_quantum_vulnerable": true,
+      "ca_fingerprint_sha256": "SHA256:ZUNnlb6YCjjGCCsW19XRbNLWL9G4ad/OB6s+lwalgiM",
+      "certificate_fingerprint_sha256": "0e6b26b4466dec735af14fc511cd5a7a7b930bfb7379ba1b4a02d0d0d1d22259",
+      "serial": 4,
+      "cert_type": "user",
+      "key_id": "any-cert",
+      "principals": [],
+      "signature_algorithm": "ssh-ed25519",
+      "key_bits": 256,
+      "subject_key_fingerprint_sha256": "SHA256:HUQTGyr80LXoR1OB3K8wsX9/6LiX7GRybX266C+Vp/U",
+      "subject_key_fingerprint_sha1": "ad2821bbec043d708eba0225627657f516721c46",
+      "principals_any": true,
+      "critical_options": [],
+      "extensions": [
+        "permit-X11-forwarding",
+        "permit-agent-forwarding",
+        "permit-port-forwarding",
+        "permit-pty",
+        "permit-user-rc"
+      ],
+      "certificate_notes": [
+        "no principals listed: valid for any principal of this certificate type (PROTOCOL.certkeys)"
+      ],
+      "signature_status": "verified",
+      "signature_note": "signature verifies under the embedded CA key",
+      "file": "any-cert.pub",
+      "revocation_status": "not_checked",
+      "trust_matches": [
+        {
+          "file": "authorized_keys",
+          "line_kind": "authorized_keys",
+          "basis": "any_principal_certificate",
+          "accepted_principals": [
+            "alice",
+            "carol"
+          ]
+        }
+      ],
+      "trusted_principals": [
+        "alice",
+        "carol"
+      ],
+      "trust_status": "trusted"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "fingerprint_sha256": "SHA256:ZUNnlb6YCjjGCCsW19XRbNLWL9G4ad/OB6s+lwalgiM",
+      "fingerprint_sha1": "6297e06ea37da605e45d680006d074f0cbc13daf",
+      "key_bits": 256,
+      "ssh_line_kind": "authorized_keys",
+      "authorized_keys_options": [
+        "cert-authority",
+        "principals=alice,carol"
+      ],
+      "cert_authority_line": true,
+      "principals_restriction": [
+        "alice",
+        "carol"
+      ],
+      "file": "authorized_keys",
+      "revocation_status": "not_checked"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "fingerprint_sha256": "SHA256:hvAsYVY+izcsxzUreTjvlTKFCS8v+1ZnC30JtoxgXxM",
+      "fingerprint_sha1": "5d63d7a7ffe20799bbeb5fce8cc3012038769baa",
+      "key_bits": 256,
+      "ssh_line_kind": "authorized_keys",
+      "authorized_keys_options": [
+        "restrict",
+        "command=dump /home"
+      ],
+      "cert_authority_line": false,
+      "file": "authorized_keys",
+      "revocation_status": "not_checked",
+      "revoked_marker_elsewhere": true
+    },
+    {
+      "kind": "ssh-certificate",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519-cert-v01@openssh.com",
+      "subject_ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "subject_quantum_vulnerable": true,
+      "ca_algorithm": "Ed25519",
+      "ca_ssh_type": "ssh-ed25519",
+      "ca_quantum_vulnerable": true,
+      "ca_fingerprint_sha256": "SHA256:ZUNnlb6YCjjGCCsW19XRbNLWL9G4ad/OB6s+lwalgiM",
+      "certificate_fingerprint_sha256": "0006ca5dfcad3a902961ce0bd0e2a09cd258f535ccffbef5cd3d3501cf04cf33",
+      "serial": 3,
+      "cert_type": "host",
+      "key_id": "host-cert",
+      "principals": [
+        "host1.example.com",
+        "bad.example.com",
+        "*.example.org"
+      ],
+      "signature_algorithm": "ssh-ed25519",
+      "key_bits": 256,
+      "subject_key_fingerprint_sha256": "SHA256:XV4kHRs14Ey2cMwENN5mGPAKEtgIwPA5+90TcDsh4Hs",
+      "subject_key_fingerprint_sha1": "1b4b149afab49772b555708e10c1ce6d01e04b47",
+      "critical_options": [],
+      "extensions": [],
+      "signature_status": "verified",
+      "signature_note": "signature verifies under the embedded CA key",
+      "file": "host-cert.pub",
+      "revocation_status": "not_checked",
+      "trust_matches": [
+        {
+          "file": "known_hosts",
+          "line_kind": "known_hosts",
+          "basis": "host_pattern_match",
+          "host_patterns": [
+            "*.example.com",
+            "!bad.example.com"
+          ],
+          "accepted_principals": [
+            "host1.example.com"
+          ],
+          "wildcard_principal": true
+        }
+      ],
+      "trusted_principals": [
+        "host1.example.com"
+      ],
+      "trust_conditions": [
+        "wildcard_principal_exact_hostname_decides"
+      ],
+      "trust_status": "trusted"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "fingerprint_sha256": "SHA256:ZUNnlb6YCjjGCCsW19XRbNLWL9G4ad/OB6s+lwalgiM",
+      "fingerprint_sha1": "6297e06ea37da605e45d680006d074f0cbc13daf",
+      "key_bits": 256,
+      "ssh_line_kind": "known_hosts",
+      "ssh_marker": "cert-authority",
+      "host_patterns": [
+        "*.example.com",
+        "!bad.example.com"
+      ],
+      "cert_authority_line": true,
+      "file": "known_hosts",
+      "revocation_status": "not_checked"
+    },
+    {
+      "kind": "ssh-public-key",
+      "algorithm": "Ed25519",
+      "ssh_type": "ssh-ed25519",
+      "quantum_vulnerable": true,
+      "fingerprint_sha256": "SHA256:hvAsYVY+izcsxzUreTjvlTKFCS8v+1ZnC30JtoxgXxM",
+      "fingerprint_sha1": "5d63d7a7ffe20799bbeb5fce8cc3012038769baa",
+      "key_bits": 256,
+      "ssh_line_kind": "known_hosts",
+      "ssh_marker": "revoked",
+      "host_patterns": [
+        "*"
+      ],
+      "revoked_marker": true,
+      "file": "known_hosts",
+      "revocation_status": "not_checked"
+    }
+  ],
+  "summary": {
+    "total": 7,
+    "quantum_vulnerable": 7,
+    "post_quantum": 0,
+    "unknown": 0,
+    "private_key_blocks_skipped": 0,
+    "certificates_expired": 0,
+    "certificates_expiring": 0,
+    "certificates_not_yet_valid": 0,
+    "certificates_self_issued": 0,
+    "certificates_self_signed": 0,
+    "certificates_signature_verified": 0,
+    "certificates_signature_invalid": 0,
+    "certificates_signature_unverifiable": 0,
+    "certificates_signature_not_checked": 0,
+    "certificates_linked": 0,
+    "certificates_orphan": 0,
+    "certificates_ambiguous_issuer": 0,
+    "certificates_ca": 0,
+    "certificates_not_ca": 0,
+    "certificates_basic_constraints_absent": 0,
+    "certificates_basic_constraints_malformed": 0,
+    "certificates_key_usage_malformed": 0,
+    "certificates_issuer_constraint_violated": 0,
+    "certificates_issuer_constraint_unknown": 0,
+    "certificates_path_len_exceeded": 0,
+    "ssh_certificates": 3,
+    "ssh_certificates_expired": 0,
+    "ssh_certificates_expiring": 0,
+    "ssh_certificates_signature_verified": 3,
+    "ssh_certificates_signature_invalid": 0,
+    "ssh_certificates_unknown_critical_options": 0,
+    "ssh_krls": 0,
+    "ssh_assets_revoked": 0,
+    "ssh_assets_not_revoked_by_inventoried_krl": 0,
+    "ssh_assets_revocation_not_checked": 7,
+    "ssh_trust_lines": 2,
+    "ssh_revoked_marker_lines": 1,
+    "ssh_certificates_trusted": 3,
+    "ssh_certificates_trusted_but_blocked": 0,
+    "ssh_certificates_ca_present_not_accepting": 0,
+    "ssh_certificates_no_ca_line_in_tree": 0
+  },
+  "caveat": "Algorithm/name/validity/SAN inventory: expiry is evaluated against evaluated_at, issuer linkage is by name/key-identifier match within this inventory, and signatures are verified in pure Python where stdlib allows (RSA/ECDSA/Ed25519/DSA; self_signed means the signature verified, self_issued means it did not or could not be checked here). A verified signature is not chain validation: no trust anchor, name-constraint, policy or revocation check; basicConstraints/keyUsage of a signature-verified issuer are flagged (issuer_constraint_status, path_len_exceeded), absent basicConstraints is unknown, never assumed CA, and presence in a tree does not prove a key is in use. OpenSSH certificates are parsed with principals, validity, critical options and CA signature status; a verified SSH CA signature is internal consistency, not CA trust. OpenSSH KRLs in the tree are parsed and SSH keys/certificates cross-checked against them (revocation_status); not_revoked_by_inventoried_krl means only these KRLs were checked, and a KRL signature section is flagged, never verified. SSH certificates are matched to cert-authority trust lines in this tree only (trust_status); no_ca_line_in_tree says nothing about TrustedUserCAKeys or system known_hosts, and a zero-length principals field is valid for any principal of the certificate type. Private-key blocks are counted, never parsed.",
+  "ground_truth": {
+    "tool": "ssh-keygen -F (OpenSSH 9.6) on tree/known_hosts",
+    "matrix": {
+      "host1.example.com": [
+        "# Host host1.example.com found: line 1 CA",
+        "# Host host1.example.com found: line 2 REVOKED"
+      ],
+      "bad.example.com": [
+        "# Host bad.example.com found: line 2 REVOKED"
+      ],
+      "x.example.org": [
+        "# Host x.example.org found: line 2 REVOKED"
+      ],
+      "other.net": [
+        "# Host other.net found: line 2 REVOKED"
+      ]
+    },
+    "note": "throwaway ssh-keygen CA/keys/certificates, private keys deleted; authorized_keys principals semantics per sshd(8)"
+  }
+}
