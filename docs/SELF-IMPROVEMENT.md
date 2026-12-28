@@ -254,15 +254,27 @@ Every iteration records, before implementation:
     OpenSSH rejects it, suite 106/106, CBOM VALID; KRL signature
     sections flagged, never verified, and absence from inventoried
     KRLs claims nothing).
-39. CA trust-line matching: link inventoried SSH certificates to
+39. ~~CA trust-line matching: link inventoried SSH certificates to
     `cert-authority` authorized_keys lines and `@cert-authority`
     known_hosts lines by CA fingerprint + principals pattern, so an
-    inventory can say which CA lines would accept a certificate;
-    metric: matches agree with the principals/pattern rules on
-    generated lines, unmatched certificates reported as such.
-40. authorized_keys option-prefix parsing (options containing
+    inventory can say which CA lines would accept a certificate.~~
+    Done 2026-12-28 (iteration 36; host-pattern verdicts match
+    `ssh-keygen -F` incl. negation/[host]:port/hashed, principals
+    restriction per sshd(8), blockers for invalid signature /
+    @revoked CA / expired trust line, suite 111/111, CBOM VALID;
+    also fixed the empty-principals label: any principal, not none).
+40. ~~authorized_keys option-prefix parsing (options containing
     spaces/quoted values were noted unparsed in iteration 34) so
     cert-authority/principals restrictions on plain key lines are
-    inventoried too; metric: generated authorized_keys lines with
-    quoted options parse to the same key + options, malformed
-    prefixes never guess a key.
+    inventoried too.~~ Done 2026-12-28 (iteration 36, prerequisite
+    of #39; quoted/escaped values, unknown options flagged,
+    malformed prefixes and commented-out keys never guessed).
+41. sshd_config trust-store inventory: `TrustedUserCAKeys`,
+    `AuthorizedPrincipalsFile`/`AuthorizedPrincipalsCommand` and
+    `RevokedKeys` references in a tree, so user-certificate trust
+    beyond authorized_keys lines is inventoried with its different
+    principals rule (empty-principals certificates are not
+    permitted via TrustedUserCAKeys); metric: generated
+    sshd_config + principals files link certificates to the exact
+    accounts/principals sshd would accept, unresolved paths
+    reported, never guessed.
