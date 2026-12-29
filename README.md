@@ -224,7 +224,15 @@ fingerprint over the certificate bytes only), PKCS#1
 `RSA PUBLIC KEY` blocks, PKCS#10 `CERTIFICATE REQUEST` blocks
 (vulnerable when the subject key or the classical
 proof-of-possession signature is classical; the CSR signature is
-not verified here), DER-binary `.der`/`.cer`/`.crt`
+not verified here), `X509 CRL` blocks (the CA signature algorithm
+decides; the CRL signature is not verified here), `DH PARAMETERS`
+and `EC PARAMETERS` blocks (an unmapped EC curve OID stays
+unknown), and `PKCS7` containers (embedded signedData certificates
+inventoried as certificates, embedded CRLs counted not parsed,
+signerInfos not evaluated). PEM labels without a parser and
+malformed handled-label blocks are counted by label in the summary
+(`unhandled_pem_labels` / `malformed_pem_blocks`), never silently
+dropped. DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) and OpenSSH certificates
 (`*-cert-v01@openssh.com`, incl. `@cert-authority` known_hosts lines:

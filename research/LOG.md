@@ -3,6 +3,36 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iteration 43: remaining PEM labels (backlog #45)
+- Hypothesis: `X509 CRL`, `DH PARAMETERS`, `EC PARAMETERS` and
+  `PKCS7` blocks were silently skipped, so a tree holding only
+  those reported zero assets -- a false clean, same class as
+  iteration 42.
+- Metric: real OpenSSL 3.0 assets (CA CRL, 512-bit DH params,
+  prime256v1 EC params, PKCS#7 signedData bundle with the CA
+  certificate) inventoried; malformed variants rejected and
+  counted; CBOM validates against the pinned official CycloneDX
+  1.6 schema; full suite passes.
+- Evaluation: 2026-12-29, same run.
+- Result: PASS -- before: 0 assets, exit 0. After: 5 assets
+  (CRL/DH/EC vulnerable, PKCS#7 container unknown, embedded RSA
+  certificate vulnerable), exit 1; suite 150/150 (10 new tests).
+  CRL exposure is its CA signature algorithm (classical True,
+  standardized PQC False, unmapped unknown; CRL signature itself
+  not verified); DH parameters vulnerable by construction; named
+  EC curve vulnerable, unmapped curve OID unknown, explicit
+  parameters classical; PKCS#7 signedData embedded certificates
+  inventoried as certificates, embedded CRLs counted not parsed,
+  signerInfos not evaluated, container gets no invented CBOM
+  algorithm component. Unhandled PEM labels and malformed
+  handled-label blocks are now counted by label in the summary
+  (`unhandled_pem_labels` / `malformed_pem_blocks`). Remaining:
+  DER-binary `.crl`/`.p7b` files and hyphenated PEM labels are
+  backlog #47; X.690 OID first-arc decoding stays #46.
+- Standards check (same run): no new final standard since the
+  2026-12-28 sweep recorded on issue #1; FN-DSA/HQC still
+  pre-standard, pure ML-KEM still not-hybrid. No label changes.
+
 ## 2026-12-29 — Iteration 42: PEM label coverage (backlog #44)
 - Hypothesis: `TRUSTED CERTIFICATE`, `RSA PUBLIC KEY` (PKCS#1) and
   `CERTIFICATE REQUEST` (PKCS#10) blocks are real public-key assets

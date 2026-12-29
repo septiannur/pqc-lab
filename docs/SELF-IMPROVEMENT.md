@@ -316,13 +316,23 @@ Every iteration records, before implementation:
     proof-of-possession signature, CBOM pinned-schema VALID, suite
     140/140; aux trust settings recorded present, never evaluated,
     CSR signature not verified).
-45. Remaining PEM labels (`X509 CRL`, `PKCS7`, `DH PARAMETERS`,
+45. ~~Remaining PEM labels (`X509 CRL`, `PKCS7`, `DH PARAMETERS`,
     `EC PARAMETERS`, ...) are still skipped silently: inventory or
     at least count them by label in the summary so absence is never
-    mistaken for a clean tree. Metric: labeled-fixture recall per
-    label, malformed blocks rejected, no guessed algorithm.
+    mistaken for a clean tree.~~ Done 2026-12-29 (iteration 43;
+    real OpenSSL CRL+DH+EC+PKCS7 tree 0 assets/exit 0 -> 5 assets
+    incl. embedded PKCS#7 certificate, exit 1; CRL signature
+    algorithm decides, unmapped EC curve OID unknown, PKCS#7
+    container unknown with no invented algorithm component;
+    unhandled labels and malformed handled-label blocks counted
+    by label in summary; CBOM pinned-schema VALID, suite 150/150).
 46. OID first-subidentifier decoding per X.690 (multi-byte base-128
     first arc, `2.x` with x>=48) plus HashSLH-DSA / composite ML-DSA
     OID mapping after primary-source verification (RFC 10073 and
     the SLH-DSA hash-variant assignments); metric: constructed DER
     round-trips for 2.48/2.999 and each newly mapped OID.
+47. DER-binary CRL/PKCS#7 files (`.crl`, `.p7b`, `.p7c`) and PEM
+    labels outside `[A-Z0-9 ]` (hyphenated labels never match the
+    PEM regex) are still invisible: extend suffix/label coverage
+    with the same count-never-guess rule. Metric: labeled-fixture
+    recall per suffix/label, malformed rejected.
