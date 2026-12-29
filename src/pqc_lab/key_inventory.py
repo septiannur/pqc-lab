@@ -2849,6 +2849,118 @@ def link_chains(assets: list[dict]) -> list[dict]:
 
 
 
+def _signature_vulnerable(sig_oid: str) -> bool | None:
+    """Quantum vulnerability of a signature-algorithm OID, or None.
+
+    Known classical signature OIDs (RSA/ECDSA/EdDSA/DSA families in
+    ``_SIGNATURE_ALGORITHMS``) are True; standardized PQC OIDs in
+    ``_ALGORITHMS`` keep their label; anything else is unknown,
+    never guessed (e.g. HashSLH-DSA / composite OIDs not yet mapped).
+    """
+    if sig_oid in _SIGNATURE_ALGORITHMS:
+        return True
+    entry = _ALGORITHMS.get(sig_oid)
+    return entry[1] if entry else None
+
+
+def _trusted_certificate_asset(der: bytes) -> dict:
+    """OpenSSL ``TRUSTED CERTIFICATE``: certificate DER + X509_AUX.
+
+    The auxiliary trust-settings SEQUENCE after the certificate is
+    recorded as present, never evaluated: presence in a tree is not
+    a trust decision this inventory may claim. The fingerprint is
+    over the certificate bytes only, matching ``openssl x509
+    -fingerprint`` on the same certificate. Trailing bytes that are
+    not exactly one SEQUENCE reject the block (never guessed).
+    """
+    tag, _content, cert_end = _read_tlv(der, 0)
+    if tag != 0x30:
+        raise ValueError("trusted certificate is not a SEQUENCE")
+    aux_present = cert_end < len(der)
+    if aux_present:
+        aux_tag, _aux, aux_end = _read_tlv(der, cert_end)
+        if aux_tag != 0x30 or aux_end != len(der):
+            raise ValueError("trusted certificate aux is not one SEQUENCE")
+    asset = _certificate_asset(der[:cert_end])
+    asset["pem_label"] = "TRUSTED CERTIFICATE"
+    asset["openssl_trust_settings_present"] = aux_present
+    return asset
+
+
+def _rsa_public_key_asset(der: bytes) -> dict:
+    """PKCS#1 ``RSA PUBLIC KEY``: SEQUENCE { modulus, exponent }.
+
+    This is the raw RSAPublicKey, not SubjectPublicKeyInfo -- it
+    carries no algorithm OID, so the label itself is the algorithm
+    evidence. Exactly two positive INTEGERs and nothing else, or
+    the block is rejected rather than guessed.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError("RSA public key is not one SEQUENCE")
+    parts = _children(content)
+    if len(parts) != 2 or any(t != 0x02 for t, _c in parts):
+        raise ValueError("RSAPublicKey needs modulus + exponent INTEGERs")
+    modulus = int.from_bytes(parts[0][1], "big", signed=True)
+    exponent = int.from_bytes(parts[1][1], "big", signed=True)
+    if modulus <= 0 or exponent <= 1:
+        raise ValueError("RSAPublicKey modulus/exponent out of range")
+    return {"algorithm": "RSA", "oid": "1.2.840.113549.1.1.1",
+            "quantum_vulnerable": True, "kind": "public-key",
+            "pem_label": "RSA PUBLIC KEY",
+            "key_bits": modulus.bit_length(),
+            "public_exponent": exponent,
+            "public_key_bytes": len(der)}
+
+
+def _certificate_request_asset(der: bytes) -> dict:
+    """PKCS#10 ``CERTIFICATE REQUEST`` (RFC 2986 CertificationRequest).
+
+    SEQUENCE { certificationRequestInfo SEQUENCE { version, subject,
+    subjectPKInfo, attributes [0] }, signatureAlgorithm, signature }.
+    The asset is quantum-vulnerable when the subject key *or* the
+    proof-of-possession signature is classical (same combined rule
+    as OpenSSH certificates); unknown on either side stays unknown
+    unless the other side is already classical. The CSR signature
+    itself is not verified here -- no such claim is made.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError("certificate request is not one SEQUENCE")
+    parts = _children(content)
+    if len(parts) != 3 or parts[0][0] != 0x30 or parts[1][0] != 0x30 \
+            or parts[2][0] != 0x03:
+        raise ValueError("not a CertificationRequest")
+    info = _children(parts[0][1])
+    if len(info) < 3 or info[0][0] != 0x02 or info[1][0] != 0x30 \
+            or info[2][0] != 0x30:
+        raise ValueError("malformed certificationRequestInfo")
+    asset = _algorithm_of(info[2][1])
+    asset["kind"] = "certificate-request"
+    asset["pem_label"] = "CERTIFICATE REQUEST"
+    subject = _render_name(info[1][1])
+    if subject:
+        asset["subject"] = subject
+    sig_parts = _children(parts[1][1])
+    if not sig_parts or sig_parts[0][0] != 0x06:
+        raise ValueError("certificate request without signature OID")
+    sig_oid = _decode_oid(sig_parts[0][1])
+    asset["signature_algorithm"] = _SIGNATURE_ALGORITHMS.get(
+        sig_oid, _ALGORITHMS.get(sig_oid, (sig_oid,))[0])
+    asset["signature_oid"] = sig_oid
+    subject_vulnerable = asset["quantum_vulnerable"]
+    sig_vulnerable = _signature_vulnerable(sig_oid)
+    asset["subject_quantum_vulnerable"] = subject_vulnerable
+    asset["signature_quantum_vulnerable"] = sig_vulnerable
+    if subject_vulnerable is True or sig_vulnerable is True:
+        asset["quantum_vulnerable"] = True
+    elif subject_vulnerable is False and sig_vulnerable is False:
+        asset["quantum_vulnerable"] = False
+    else:
+        asset["quantum_vulnerable"] = None
+    return asset
+
+
 def inventory_text(text: str, source: str, now=None,
                    expiring_within_days: int = 30) -> tuple[list[dict], int]:
     """Assets in one file's text; returns (assets, private_blocks_skipped)."""
@@ -2859,12 +2971,23 @@ def inventory_text(text: str, source: str, now=None,
         if "PRIVATE KEY" in label:
             private_skipped += 1
             continue
-        if label not in ("CERTIFICATE", "PUBLIC KEY"):
+        if label not in ("CERTIFICATE", "PUBLIC KEY",
+                         "TRUSTED CERTIFICATE", "RSA PUBLIC KEY",
+                         "CERTIFICATE REQUEST",
+                         "NEW CERTIFICATE REQUEST"):
             continue
         try:
             der = base64.b64decode(re.sub(r"\s+", "", body), validate=True)
             if label == "CERTIFICATE":
                 asset = _certificate_asset(der)
+            elif label == "TRUSTED CERTIFICATE":
+                asset = _trusted_certificate_asset(der)
+            elif label == "RSA PUBLIC KEY":
+                asset = _rsa_public_key_asset(der)
+            elif label in ("CERTIFICATE REQUEST",
+                           "NEW CERTIFICATE REQUEST"):
+                asset = _certificate_request_asset(der)
+                asset["pem_label"] = label
             else:
                 tag, content, _ = _read_tlv(der, 0)
                 if tag != 0x30:
@@ -3115,7 +3238,16 @@ def inventory(root: str | Path, now=None,
                     "ssh_certificates_sshd_trusted_but_blocked": sum(
                         1 for a in assets
                         if a.get("sshd_trust_status")
-                        == "trusted_but_blocked")},
+                        == "trusted_but_blocked"),
+                    "trusted_certificates": sum(
+                        1 for a in assets
+                        if a.get("pem_label") == "TRUSTED CERTIFICATE"),
+                    "rsa_public_keys": sum(
+                        1 for a in assets
+                        if a.get("pem_label") == "RSA PUBLIC KEY"),
+                    "certificate_requests": sum(
+                        1 for a in assets
+                        if a.get("kind") == "certificate-request")},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -3150,6 +3282,14 @@ def inventory(root: str | Path, now=None,
                   "TrustedUserCAKeys), and a "
                   "zero-length principals field is valid for any "
                   "principal of the certificate type. "
+                  "TRUSTED CERTIFICATE blocks are inventoried as "
+                  "certificates with the OpenSSL auxiliary trust "
+                  "settings recorded present, never evaluated; "
+                  "RSA PUBLIC KEY (PKCS#1) and CERTIFICATE REQUEST "
+                  "(PKCS#10, subject key or classical proof-of-"
+                  "possession signature counts vulnerable, CSR "
+                  "signature not verified here) blocks are "
+                  "inventoried too. "
                   "Private-key blocks are counted, never parsed.",
     }
 

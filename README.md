@@ -218,7 +218,13 @@ keyCertSign / unknown when basicConstraints is absent / not_checked
 for self-issued, orphan, ambiguous or invalid-signature cases) and
 `path_len_exceeded` against the deepest inventoried intermediate
 chain, subject algorithm + signature algorithm),
-SubjectPublicKeyInfo PEM blocks, DER-binary `.der`/`.cer`/`.crt`
+SubjectPublicKeyInfo PEM blocks, `TRUSTED CERTIFICATE` blocks
+(auxiliary OpenSSL trust settings recorded present, never evaluated;
+fingerprint over the certificate bytes only), PKCS#1
+`RSA PUBLIC KEY` blocks, PKCS#10 `CERTIFICATE REQUEST` blocks
+(vulnerable when the subject key or the classical
+proof-of-possession signature is classical; the CSR signature is
+not verified here), DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) and OpenSSH certificates
 (`*-cert-v01@openssh.com`, incl. `@cert-authority` known_hosts lines:
