@@ -772,6 +772,17 @@ def _certificate_asset(der: bytes) -> dict:
     return asset
 
 
+def parse_certificate_der(der: bytes) -> dict:
+    """Parse one X.509 certificate DER into a plain asset dict.
+
+    Public entry point for callers outside the inventory walk (e.g.
+    ``tls_check`` inspecting a peer certificate): same fields as an
+    inventoried certificate, without the private DER attributes the
+    signature verifier keeps on the internal asset type.
+    """
+    return dict(_certificate_asset(der))
+
+
 def _ssh_fingerprint(blob: bytes) -> str:
     """OpenSSH SHA256 fingerprint format, as printed by ssh-keygen."""
     digest = base64.b64encode(hashlib.sha256(blob).digest()).decode()

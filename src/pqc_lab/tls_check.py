@@ -31,20 +31,39 @@ when ``https_proxy``/``HTTPS_PROXY`` is set (and the host is not in
 ``no_proxy``/``NO_PROXY``) the probe tunnels through an HTTP CONNECT
 proxy, like curl. Proxy credentials from the environment are used for
 the CONNECT request only and are never printed or included in results.
+
+``--verify-peer`` (backlog #42) answers the question iteration 39 had
+to falsify by hand: is the far end of the tunnel the origin, or an
+intercepting proxy terminating TLS itself? It completes full
+handshakes on separate connections (no application data) and checks
+the peer leaf certificate (SAN vs host, validity window vs the CA/B
+Forum public maximum, chain vs the system trust store -- which
+includes locally installed roots, so a pass does not prove origin).
+Through a proxy it also handshakes a random ``.invalid`` control host
+(RFC 2606/6761: guaranteed never to resolve): if that completes, some
+terminator minted an answer for a name that cannot exist, which
+*proves* interception. A failed control proves nothing (a proxy may
+block reserved names selectively). The group verdict is unchanged;
+only the origin claim and, when interception is proven, the exit code
+(exit 1 even for a hybrid group) reflect the terminator verdict.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import secrets
 import socket
+import ssl
 import struct
 import sys
+from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 
 from .hybrid import x25519_keypair
+from .key_inventory import parse_certificate_der
 
 # IANA TLS Supported Groups registry values.
 GROUPS = {
@@ -279,8 +298,227 @@ def connect_via_proxy(proxy: dict, hostname: str, port: int,
         raise
 
 
+# CA/B Forum Baseline Requirements section 6.3.2 maximum validity for
+# publicly trusted TLS server certificates, by issuance (notBefore)
+# date: 398 days before 2026-03-15, then 200 / 100 / 47 days
+# (ballot SC081). Private PKI is exempt, so exceeding this is a
+# suspicion signal, never proof of interception on its own.
+_PUBLIC_VALIDITY_SCHEDULE = (
+    (datetime(2029, 3, 15, tzinfo=timezone.utc), 47),
+    (datetime(2027, 3, 15, tzinfo=timezone.utc), 100),
+    (datetime(2026, 3, 15, tzinfo=timezone.utc), 200),
+    (None, 398),
+)
+
+
+def _public_validity_max_days(not_before: datetime) -> int:
+    for start, days in _PUBLIC_VALIDITY_SCHEDULE:
+        if start is None or not_before >= start:
+            return days
+    raise AssertionError("unreachable")
+
+
+def hostname_matches_san(hostname: str, san_dns_names) -> bool:
+    """RFC 6125-style dNSName match: exact, or one leftmost ``*.`` label."""
+    host = hostname.lower().rstrip(".")
+    for name in san_dns_names or []:
+        pattern = name.lower().rstrip(".")
+        if pattern == host:
+            return True
+        if pattern.startswith("*.") and host.count(".") >= 1:
+            leftmost, _, rest = host.partition(".")
+            if leftmost and rest == pattern[2:]:
+                return True
+    return False
+
+
+def _parse_iso(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def assess_peer_certificate(hostname: str, asset: dict,
+                            now: datetime | None = None) -> dict:
+    """Suspicion signals from a parsed peer leaf certificate.
+
+    Signals are heuristics a minted/intercepted certificate tends to
+    trip and a public origin certificate cannot: SAN not naming the
+    host, validity beyond the CA/B public maximum for its issuance
+    date, expired/not-yet-valid, self-issued. A private-PKI origin
+    can trip several legitimately, so this never returns a proof --
+    only the ``.invalid`` control handshake in ``verify_terminator``
+    proves interception.
+    """
+    moment = now or datetime.now(timezone.utc)
+    sans = asset.get("subject_alt_names") or []
+    not_before = _parse_iso(asset.get("not_valid_before"))
+    not_after = _parse_iso(asset.get("not_valid_after"))
+    validity_days = None
+    if not_before and not_after:
+        validity_days = (not_after - not_before).total_seconds() / 86400
+    signals = []
+    try:
+        ipaddress.ip_address(hostname.strip("[]"))
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    if is_ip:
+        # key_inventory extracts dNSName SANs only; an iPAddress SAN
+        # would be invisible here, so never flag an IP host on SANs.
+        signals.append("ip_host_san_not_checked")
+    elif not sans:
+        signals.append("no_san_dns_names")
+    elif not hostname_matches_san(hostname, sans) and not \
+            hostname_matches_san(hostname.encode("idna").decode(), sans):
+        signals.append("san_does_not_name_host")
+    if validity_days is not None and not_before is not None:
+        limit = _public_validity_max_days(not_before)
+        if validity_days > limit:
+            signals.append(
+                f"validity_{validity_days:.0f}d_exceeds_public_max_{limit}d")
+    if not_after and moment > not_after:
+        signals.append("expired")
+    if not_before and moment < not_before:
+        signals.append("not_yet_valid")
+    if asset.get("subject") and asset.get("subject") == asset.get("issuer"):
+        signals.append("self_issued")
+    return {
+        "subject": asset.get("subject"),
+        "issuer": asset.get("issuer"),
+        "subject_alt_names": sans,
+        "san_names_host": hostname_matches_san(hostname, sans) or (
+            not is_ip and hostname_matches_san(
+                hostname.encode("idna").decode(), sans)),
+        "not_valid_before": asset.get("not_valid_before"),
+        "not_valid_after": asset.get("not_valid_after"),
+        "validity_days": (round(validity_days, 1)
+                          if validity_days is not None else None),
+        "signature_algorithm": asset.get("signature_algorithm"),
+        "fingerprint_sha256": asset.get("fingerprint_sha256"),
+        "signals": signals,
+    }
+
+
+def _open_tunnel(hostname: str, port: int, timeout: float, proxy):
+    if proxy is not None:
+        sock, leftover = connect_via_proxy(proxy, hostname, port, timeout)
+        if leftover:
+            sock.close()
+            raise ConnectionError(
+                "proxy sent tunneled bytes before ClientHello; "
+                "cannot hand the stream to ssl cleanly")
+        return sock
+    return socket.create_connection((hostname, port), timeout=timeout)
+
+
+def _handshake(hostname: str, port: int, timeout: float, proxy,
+               context: ssl.SSLContext) -> dict:
+    """One full handshake, no application data; return peer facts."""
+    sock = _open_tunnel(hostname, port, timeout, proxy)
+    sock.settimeout(timeout)
+    with context.wrap_socket(sock, server_hostname=hostname) as tls:
+        der = tls.getpeercert(binary_form=True)
+        return {"tls_version": tls.version(),
+                "cipher": tls.cipher()[0] if tls.cipher() else None,
+                "certificate_der": der,
+                "certificate_bytes": len(der) if der else 0}
+
+
+def verify_terminator(hostname: str, port: int = 443,
+                      timeout: float = 10.0, use_proxy: bool = True,
+                      control_host: bool = True,
+                      now: datetime | None = None) -> dict:
+    """Check whether the TLS peer is plausibly the origin (backlog #42).
+
+    Verdicts: ``intercepting_terminator_proven`` (a random ``.invalid``
+    control host completed a handshake through the same proxy -- that
+    name cannot resolve, so something terminated TLS in-band),
+    ``suspicious_signals`` (leaf-certificate heuristics tripped or the
+    chain does not verify against the system store),
+    ``no_interception_signal`` (SAN names the host, validity within
+    the public maximum, chain verifies -- still not proof of origin:
+    the system store includes locally installed roots, and a
+    well-configured interceptor with a short-lived minted cert and no
+    control-host answer would pass), or ``inconclusive`` (the peer
+    handshake itself failed). ``origin_claim_supported`` is true only
+    for ``no_interception_signal``.
+    """
+    proxy = proxy_from_env(hostname) if use_proxy else None
+    result = {
+        "transport": "http-connect-proxy" if proxy is not None else "direct",
+        "verdict": "inconclusive",
+        "origin_claim_supported": False,
+        "peer_certificate": None,
+        "system_store_chain_verified": None,
+        "control_host_check": None,
+        "note": "System-store verification includes locally installed "
+                "roots, so it cannot by itself prove the peer is the "
+                "origin; only the .invalid control handshake proves "
+                "interception, and its failure proves nothing.",
+    }
+    try:
+        peer = _handshake(hostname, port, timeout, proxy,
+                          ssl._create_unverified_context())
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        result["error"] = f"peer handshake failed: {exc}"
+        return result
+    result["handshake_tls_version"] = peer["tls_version"]
+    result["handshake_cipher"] = peer["cipher"]
+    if peer["certificate_der"]:
+        try:
+            asset = parse_certificate_der(peer["certificate_der"])
+            assessed = assess_peer_certificate(hostname, asset, now=now)
+            assessed["certificate_bytes"] = peer["certificate_bytes"]
+            result["peer_certificate"] = assessed
+        except ValueError as exc:
+            result["error"] = f"peer certificate unparseable: {exc}"
+            return result
+    try:
+        _handshake(hostname, port, timeout, proxy,
+                   ssl.create_default_context())
+        result["system_store_chain_verified"] = True
+    except (OSError, ssl.SSLError, ValueError):
+        result["system_store_chain_verified"] = False
+    if proxy is not None and control_host:
+        control = f"pqc-lab-control-{secrets.token_hex(4)}.invalid"
+        check = {"control_host": control, "handshake_completed": False}
+        try:
+            control_peer = _handshake(control, port, timeout, proxy,
+                                      ssl._create_unverified_context())
+            check["handshake_completed"] = True
+            if control_peer["certificate_der"]:
+                try:
+                    control_asset = parse_certificate_der(
+                        control_peer["certificate_der"])
+                    check["certificate_subject"] = control_asset.get(
+                        "subject")
+                    check["certificate_issuer"] = control_asset.get("issuer")
+                except ValueError:
+                    pass
+        except (OSError, ssl.SSLError, ValueError) as exc:
+            check["error"] = str(exc)
+        result["control_host_check"] = check
+        if check["handshake_completed"]:
+            result["verdict"] = "intercepting_terminator_proven"
+            return result
+    signals = (result["peer_certificate"] or {}).get("signals") or []
+    if signals or result["system_store_chain_verified"] is not True \
+            or result["peer_certificate"] is None:
+        result["verdict"] = "suspicious_signals"
+    else:
+        result["verdict"] = "no_interception_signal"
+        result["origin_claim_supported"] = True
+    return result
+
+
 def probe(hostname: str, port: int = 443, timeout: float = 10.0,
-          use_proxy: bool = True) -> dict:
+          use_proxy: bool = True, verify_peer: bool = False,
+          control_host: bool = True) -> dict:
     """Offer hybrid-first to hostname:port; report the selected group.
 
     With use_proxy (default), an https_proxy from the environment is
@@ -329,6 +567,10 @@ def probe(hostname: str, port: int = 443, timeout: float = 10.0,
                    "before claiming an origin result."
                    if proxy is not None else ""),
     })
+    if verify_peer:
+        result["terminator"] = verify_terminator(
+            hostname, port, timeout, use_proxy=use_proxy,
+            control_host=control_host)
     return result
 
 
@@ -341,16 +583,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--no-proxy", action="store_true",
                         help="ignore https_proxy and connect directly")
+    parser.add_argument("--verify-peer", action="store_true",
+                        help="also complete full handshakes to check "
+                             "whether the peer is the origin or an "
+                             "intercepting terminator (backlog #42)")
+    parser.add_argument("--no-control-host", action="store_true",
+                        help="with --verify-peer, skip the random "
+                             ".invalid control-host handshake")
     args = parser.parse_args(argv)
     try:
         result = probe(args.host, args.port, args.timeout,
-                       use_proxy=not args.no_proxy)
+                       use_proxy=not args.no_proxy,
+                       verify_peer=args.verify_peer,
+                       control_host=not args.no_control_host)
     except (OSError, ValueError) as exc:
         print(json.dumps({"host": args.host, "port": args.port,
                           "outcome": "error", "error": str(exc)}, indent=2))
         return 2
     print(json.dumps(result, indent=2))
     if result["outcome"] == "alert":
+        return 2
+    terminator = result.get("terminator") or {}
+    if terminator.get("verdict") == "intercepting_terminator_proven":
+        # The group verdict stands, but it describes the terminator,
+        # not the origin: never exit 0 on an origin hybrid claim.
+        return 1
+    if args.verify_peer and terminator.get("verdict") == "inconclusive":
         return 2
     return 0 if result["post_quantum_hybrid"] else 1
 
