@@ -26,8 +26,11 @@ def _tlv(tag, content):
 
 def _oid(dotted):
     arcs = [int(a) for a in dotted.split(".")]
-    out = bytes([arcs[0] * 40 + arcs[1]])
-    for arc in arcs[2:]:
+    # X.690: first subidentifier is one base-128 value 40*arc0+arc1,
+    # multi-byte when arc0=2 and arc1 >= 40 (e.g. 2.48, 2.999).
+    values = [arcs[0] * 40 + arcs[1]] + arcs[2:]
+    out = b""
+    for arc in values:
         encoded = [arc & 0x7F]
         arc >>= 7
         while arc:
@@ -1818,3 +1821,138 @@ class TestRemainingPemLabels(unittest.TestCase):
             ["relatedCryptoMaterialProperties"])
         self.assertFalse(any("pkcs-7" in r and "/algorithm/" in r
                              for r in by_ref))
+
+
+class TestOidCoverageIter44(unittest.TestCase):
+    """Iteration 44 (backlog #46): X.690 OID first-subidentifier
+    decoding plus HashSLH-DSA (RFC 9909 sigAlgs .35-.46) and
+    composite ML-DSA (RFC 10073 pkix .37-.54) OID mapping, both
+    vulnerable=False. Unknown neighbour arcs stay unknown.
+    """
+
+    def test_decode_oid_round_trips(self):
+        from pqc_lab.key_inventory import _decode_oid
+        for dotted in ("2.48", "2.999", "0.39", "1.39", "2.16",
+                       "2.16.840.1.101.3.4.3.35",
+                       "1.3.6.1.5.5.7.6.40", "1.2.840.113549.1.1.1"):
+            der = _oid(dotted)
+            # Strip tag+length (short form for these fixtures).
+            self.assertEqual(_decode_oid(der[2:]), dotted)
+        # 2.48 is exactly the multi-byte first subidentifier 0x81 0x00.
+        self.assertEqual(_oid("2.48"), b"\x06\x02\x81\x00")
+        self.assertEqual(_decode_oid(b"\x81\x00"), "2.48")
+
+    def test_decode_oid_malformed_rejected(self):
+        from pqc_lab.key_inventory import _decode_oid
+        for bad in (b"", b"\x81", b"\x80\x00", b"\x2a\x80\x01",
+                    b"\x2a\x81"):
+            with self.assertRaises(ValueError, msg=bad.hex()):
+                _decode_oid(bad)
+
+    def test_hashslh_spki_inventoried_not_vulnerable(self):
+        assets, _ = inventory_text(
+            _pem("PUBLIC KEY", _spki("2.16.840.1.101.3.4.3.35")),
+            "hashslh.pem")
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["algorithm"],
+                         "HashSLH-DSA-SHA2-128s-with-SHA256")
+        self.assertEqual(assets[0]["oid"], "2.16.840.1.101.3.4.3.35")
+        self.assertFalse(assets[0]["quantum_vulnerable"])
+
+    def test_composite_spki_inventoried_not_vulnerable(self):
+        assets, _ = inventory_text(
+            _pem("PUBLIC KEY", _spki("1.3.6.1.5.5.7.6.40")),
+            "composite.pem")
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["algorithm"],
+                         "MLDSA44-ECDSA-P256-SHA256 (composite)")
+        self.assertEqual(assets[0]["oid"], "1.3.6.1.5.5.7.6.40")
+        self.assertFalse(assets[0]["quantum_vulnerable"])
+
+    def test_all_new_oids_mapped_not_vulnerable(self):
+        from pqc_lab.key_inventory import _ALGORITHMS
+        for arc in range(35, 47):
+            label, vulnerable = _ALGORITHMS[
+                f"2.16.840.1.101.3.4.3.{arc}"]
+            self.assertTrue(label.startswith("HashSLH-DSA-"), label)
+            self.assertFalse(vulnerable, label)
+        for arc in range(37, 55):
+            label, vulnerable = _ALGORITHMS[f"1.3.6.1.5.5.7.6.{arc}"]
+            self.assertTrue(label.startswith("MLDSA"), label)
+            self.assertTrue(label.endswith("(composite)"), label)
+            self.assertFalse(vulnerable, label)
+
+    def test_signature_oid_path_and_unknown_neighbours(self):
+        from pqc_lab.key_inventory import _signature_vulnerable
+        self.assertFalse(
+            _signature_vulnerable("2.16.840.1.101.3.4.3.35"))
+        self.assertFalse(
+            _signature_vulnerable("2.16.840.1.101.3.4.3.46"))
+        self.assertFalse(_signature_vulnerable("1.3.6.1.5.5.7.6.37"))
+        self.assertFalse(_signature_vulnerable("1.3.6.1.5.5.7.6.54"))
+        # Neighbour arcs are not guessed: sigAlgs .34/.47 and the
+        # pkix .55 composite-KEM draft arc stay unknown.
+        self.assertIsNone(
+            _signature_vulnerable("2.16.840.1.101.3.4.3.34"))
+        self.assertIsNone(
+            _signature_vulnerable("2.16.840.1.101.3.4.3.47"))
+        self.assertIsNone(_signature_vulnerable("1.3.6.1.5.5.7.6.55"))
+        for oid in ("2.16.840.1.101.3.4.3.34",
+                    "2.16.840.1.101.3.4.3.47", "1.3.6.1.5.5.7.6.55"):
+            assets, _ = inventory_text(
+                _pem("PUBLIC KEY", _spki(oid)), "unknown.pem")
+            self.assertIsNone(assets[0]["quantum_vulnerable"], oid)
+            self.assertEqual(assets[0]["algorithm"],
+                             f"unknown ({oid})")
+
+    def test_cbom_both_families_signature_not_vulnerable(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        text = (_pem("PUBLIC KEY", _spki("2.16.840.1.101.3.4.3.35"))
+                + _pem("PUBLIC KEY", _spki("1.3.6.1.5.5.7.6.40")))
+        assets, _ = inventory_text(text, "both.pem")
+        cbom = inventory_to_cbom({"assets": assets},
+                                 timestamp="2026-12-30T00:00:00Z")
+        algorithms = {
+            c["name"]: c for c in cbom["components"]
+            if c["cryptoProperties"]["assetType"] == "algorithm"}
+        hashslh = algorithms["HashSLH-DSA-SHA2-128s-with-SHA256"]
+        props = hashslh["cryptoProperties"]["algorithmProperties"]
+        self.assertEqual(props["primitive"], "signature")
+        self.assertEqual(props["nistQuantumSecurityLevel"], 1)
+        self.assertIn(
+            {"name": "pqc-lab:quantum-vulnerable", "value": "false"},
+            hashslh["properties"])
+        composite = algorithms["MLDSA44-ECDSA-P256-SHA256 (composite)"]
+        props = composite["cryptoProperties"]["algorithmProperties"]
+        self.assertEqual(props["primitive"], "signature")
+        # No silent level invention for composites (see cbom.py).
+        self.assertNotIn("nistQuantumSecurityLevel", props)
+        self.assertIn(
+            {"name": "pqc-lab:quantum-vulnerable", "value": "false"},
+            composite["properties"])
+
+    def test_cbom_signature_algorithm_ref_not_vulnerable(self):
+        # A certificate signed with HashSLH-DSA / composite ML-DSA:
+        # the CBOM signatureAlgorithmRef must not flip to vulnerable
+        # via the "dsa"/"ecdsa"/"rsa" tokens inside the labels.
+        from pqc_lab.cbom import inventory_to_cbom
+        for sig_oid, label in (
+                ("2.16.840.1.101.3.4.3.35",
+                 "HashSLH-DSA-SHA2-128s-with-SHA256"),
+                ("1.3.6.1.5.5.7.6.40",
+                 "MLDSA44-ECDSA-P256-SHA256 (composite)")):
+            cert = _cert(_spki(sig_oid), sig_oid=sig_oid)
+            assets, _ = inventory_text(
+                _pem("CERTIFICATE", cert), "cert.pem")
+            self.assertEqual(assets[0]["signature_algorithm"], label)
+            cbom = inventory_to_cbom(
+                {"assets": assets},
+                timestamp="2026-12-30T00:00:00Z")
+            algorithm = next(
+                c for c in cbom["components"] if c["name"] == label)
+            self.assertIn(
+                {"name": "pqc-lab:quantum-vulnerable",
+                 "value": "false"}, algorithm["properties"])
+            self.assertEqual(
+                algorithm["cryptoProperties"]
+                ["algorithmProperties"]["primitive"], "signature")

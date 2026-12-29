@@ -326,11 +326,17 @@ Every iteration records, before implementation:
     container unknown with no invented algorithm component;
     unhandled labels and malformed handled-label blocks counted
     by label in summary; CBOM pinned-schema VALID, suite 150/150).
-46. OID first-subidentifier decoding per X.690 (multi-byte base-128
+46. ~~OID first-subidentifier decoding per X.690 (multi-byte base-128
     first arc, `2.x` with x>=48) plus HashSLH-DSA / composite ML-DSA
     OID mapping after primary-source verification (RFC 10073 and
     the SLH-DSA hash-variant assignments); metric: constructed DER
-    round-trips for 2.48/2.999 and each newly mapped OID.
+    round-trips for 2.48/2.999 and each newly mapped OID.~~ Done
+    2026-12-30 (iteration 44; HashSLH-DSA RFC 9909 .35-.46 and
+    composite ML-DSA RFC 10073 .37-.54 mapped vulnerable=False,
+    unknown neighbour arcs .34/.47 and pkix .55 stay unknown,
+    non-minimal/truncated OID subidentifiers rejected, CBOM
+    signature primitive + HashSLH level, no composite level claim,
+    CBOM pinned-schema VALID, suite 158/158).
 47. DER-binary CRL/PKCS#7 files (`.crl`, `.p7b`, `.p7c`) and PEM
     labels outside `[A-Z0-9 ]` (hyphenated labels never match the
     PEM regex) are still invisible: extend suffix/label coverage
