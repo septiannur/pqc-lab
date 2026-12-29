@@ -32,7 +32,38 @@ PATTERNS: list[tuple[str, str, str, re.Pattern[str]]] = [
      re.compile(r"\b(SHA1|SHA-1|MD5)(?![0-9])", re.I)),
 ]
 
-TEXT_SUFFIXES = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sol", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".sh"}
+# File coverage (issue #10 item 3): the pattern pass must open the
+# source/config files where classical crypto is actually configured.
+# The original list missed whole ecosystems (.php/.rb/.cs/.swift/.kt/
+# .dart) and config suffixes (.conf/.cfg/.ini/.properties), and every
+# extensionless config file (sshd_config, ssh_config, .env) was
+# silently skipped -- so a tree could read clean while its SSH/TLS
+# config named RSA/Ed25519 outright. is_scannable_path is the single
+# filter shared by scan() and the corpus evaluator, so measured
+# recall can never again bypass the file filter the scanner applies.
+TEXT_SUFFIXES = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".kts", ".scala",
+    ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".cs",
+    ".php", ".rb", ".swift", ".dart", ".sol", ".sh",
+    ".md", ".txt", ".json", ".yaml", ".yml", ".toml",
+    ".conf", ".cfg", ".ini", ".properties", ".env",
+}
+# Extensionless (or dotfile) names that carry crypto configuration.
+TEXT_FILENAMES = {"sshd_config", "ssh_config", ".env"}
+
+
+def is_scannable_path(path: str | Path) -> bool:
+    """True when the pattern pass would open this file name.
+
+    Name-based only (no filesystem access): suffix in TEXT_SUFFIXES,
+    an exact extensionless config name, or a ``.env.<variant>`` file
+    (``.env.local`` has suffix ``.local``, so it needs the prefix rule).
+    """
+    name = Path(path).name.lower()
+    if name in TEXT_FILENAMES or name.startswith(".env."):
+        return True
+    return Path(name).suffix in TEXT_SUFFIXES
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
 # Snippet masking (issue #10 item 2): a matching line can itself carry the
@@ -88,7 +119,7 @@ def scan(root: str | Path) -> dict:
         relative = path.relative_to(root)
         if any(part in SKIP_DIRS for part in relative.parts):
             continue
-        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+        if not path.is_file() or not is_scannable_path(path):
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")

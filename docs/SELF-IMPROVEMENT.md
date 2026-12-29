@@ -347,3 +347,11 @@ Every iteration records, before implementation:
     PEM regex) are still invisible: extend suffix/label coverage
     with the same count-never-guess rule. Metric: labeled-fixture
     recall per suffix/label, malformed rejected.
+48. ~~Scanner file coverage (issue #10 item 3): `.php`/`.rb`/`.cs`/
+    `.swift`/`.kt`/`.dart`/`.conf` and extensionless `sshd_config`/
+    `ssh_config`/`.env` were never opened, and corpus evaluation
+    bypassed the file filter, inflating recall.~~ Done 2026-12-30
+    (iteration 45; shared `is_scannable_path` filter for scan +
+    corpus_eval, every corpus snippet names its file, corpus
+    67 -> 73 snippets / 15 languages, precision 0.912 / recall
+    1.000 measured through the filter, suite 170/170).

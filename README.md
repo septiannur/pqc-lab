@@ -89,7 +89,9 @@ PYTHONPATH=src python3 -m pqc_lab.cbom_validate cbom.json --cache-dir ~/.cache/p
 ```
 
 Scanner accuracy is measured, not asserted: a labeled corpus
-(`research/corpus/scanner-corpus.json`, 67 snippets, 10 languages/config;
+(`research/corpus/scanner-corpus.json`, 73 snippets, 15 languages/config,
+each naming its file so evaluation goes through the scanner's own file
+filter — issue #10 item 3;
 label = vulnerable crypto actually used, not mere mention) with a
 precision/recall evaluator:
 
@@ -98,10 +100,11 @@ PYTHONPATH=src python3 -m pqc_lab.corpus_eval --min-precision 0.85 --min-recall 
 ```
 
 Iteration 7 measured precision 0.902 / recall 1.000 (baseline before
-pattern fixes: 0.833 / 0.544). The corpus is maintainer-authored, so this
+pattern fixes: 0.833 / 0.544); iteration 45, measured through the file
+filter on the expanded corpus, precision 0.912 / recall 1.000. The corpus is maintainer-authored, so this
 is a regression gate, not a field-accuracy claim; the remaining false
-positives are mention-only snippets (comments/docs) that pattern scanning
-cannot distinguish from use. Labeled snippets from real codebases are a
+positives are mostly mention-only snippets (comments/docs) that pattern
+scanning cannot distinguish from use. Labeled snippets from real codebases are a
 welcome contribution.
 
 ### 2. Benchmark — measure the replacements honestly

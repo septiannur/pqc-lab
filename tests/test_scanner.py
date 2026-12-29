@@ -191,3 +191,31 @@ class TestSnippetMasking(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFileCoverageIssue10Item3(unittest.TestCase):
+    def test_new_suffixes_and_extensionless_configs_are_opened(self):
+        files = {
+            "digest.php": "$d = hash('sha1', $data);",
+            "keys.rb": "key = OpenSSL::PKey::RSA.new(2048)",
+            "Signer.cs": "using var e = ECDsa.Create(ECCurve.NamedCurves.nistP256);",
+            "Keys.swift": "let k = Curve25519.KeyAgreement.PrivateKey()",
+            "Digest.kt": 'val d = MessageDigest.getInstance("SHA-1")',
+            "digest.dart": "var d = md5.convert(bytes);",
+            "ssl.conf": "ssl_ecdh_curve X25519;",
+            "sshd_config": "HostKeyAlgorithms ssh-rsa,rsa-sha2-512",
+            "ssh_config": "IdentityFile ~/.ssh/id_ed25519",
+            ".env": "SIGNING_ALGO=ED25519",
+            ".env.local": "SIGNING_ALGO=ED25519",
+            # Not opened: binary/unknown suffix stays skipped, even
+            # when ".env." appears mid-name (backup.env.gz is a gzip).
+            "blob.bin": "RSA Ed25519 ECDSA",
+            "backup.env.gz": "RSA Ed25519 ECDSA",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, code in files.items():
+                Path(tmp, name).write_text(code + "\n", encoding="utf-8")
+            report = scan(tmp)
+        opened = {f["file"] for f in report["findings"]}
+        self.assertEqual(opened, set(files) - {"blob.bin", "backup.env.gz"})
+        self.assertEqual(report["files_scanned"], len(files) - 2)

@@ -1,9 +1,15 @@
 """Precision/recall evaluation of the scanner against a labeled corpus.
 
-Corpus format (JSON): {"snippets": [{"id", "language", "code",
-"expected": [algorithm labels]}]}. A snippet's predicted set is the union
-of scanner pattern labels matched on any of its lines (the scanner is
-line-based). Metrics are per-label and micro-averaged overall.
+Corpus format (JSON): {"snippets": [{"id", "language", "filename",
+"code", "expected": [algorithm labels]}]}. A snippet's predicted set
+is the union of scanner pattern labels matched on any of its lines
+(the scanner is line-based), but only when the scanner would open a
+file with that name: prediction goes through scanner.is_scannable_path,
+so a snippet in a file type the scanner skips counts as missed instead
+of inflating recall (issue #10 item 3). Snippets without a filename
+are counted in the report (snippets_without_filename) and predicted
+pattern-only, for back-compat with ad-hoc corpora. Metrics are
+per-label and micro-averaged overall.
 
 Honest scope: the bundled corpus is self-authored by the maintainer, so
 these numbers are a regression gate against known pattern gaps, not an
@@ -17,12 +23,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .scanner import PATTERNS
+from .scanner import PATTERNS, is_scannable_path
 
 LABELS = [algo for algo, _sev, _rec, _pat in PATTERNS]
 
 
-def predict(code: str) -> set[str]:
+def predict(code: str, filename: str | None = None) -> set[str]:
+    if filename is not None and not is_scannable_path(filename):
+        return set()
     found: set[str] = set()
     for line in code.splitlines():
         for algo, _sev, _rec, pat in PATTERNS:
@@ -49,7 +57,7 @@ def evaluate(corpus: dict) -> dict:
         unknown = expected - set(LABELS)
         if unknown:
             raise ValueError(f"{snip['id']}: unknown labels {sorted(unknown)}")
-        predicted = predict(snip["code"])
+        predicted = predict(snip["code"], snip.get("filename") or None)
         for label in LABELS:
             if label in expected and label in predicted:
                 per_label[label][0] += 1
@@ -59,11 +67,14 @@ def evaluate(corpus: dict) -> dict:
                 per_label[label][2] += 1
         if predicted != expected:
             errors.append({"id": snip["id"], "language": snip["language"],
+                           "filename": snip.get("filename"),
                            "expected": sorted(expected),
                            "predicted": sorted(predicted)})
     overall = _prf(*(sum(v[i] for v in per_label.values()) for i in range(3)))
     return {
         "snippets": len(snippets),
+        "snippets_without_filename": sum(
+            1 for s in snippets if not s.get("filename")),
         "languages": sorted({s["language"] for s in snippets}),
         "overall": overall,
         "per_label": {label: _prf(*counts) for label, counts in per_label.items()},

@@ -19,6 +19,9 @@ class TestCorpusEval(unittest.TestCase):
         # margin so small pattern tweaks don't silently regress recall.
         self.assertGreaterEqual(report["overall"]["precision"], 0.85)
         self.assertGreaterEqual(report["overall"]["recall"], 0.95)
+        # Issue #10 item 3: every bundled snippet names its file, so
+        # the measured recall went through the scanner's file filter.
+        self.assertEqual(report["snippets_without_filename"], 0)
 
     def test_evaluator_math_and_unknown_label(self):
         corpus = {"snippets": [
@@ -36,6 +39,18 @@ class TestCorpusEval(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate({"snippets": [{"id": "x", "language": "python",
                                     "code": "", "expected": ["Nope"]}]})
+
+    def test_predict_respects_scanner_file_filter(self):
+        code = "$digest = hash('sha1', $data);"
+        self.assertEqual(predict(code, "digest.php"),
+                         {"SHA-1/MD5 (legacy)"})
+        # A file type the scanner never opens predicts nothing, so
+        # corpus recall cannot bypass the filter (issue #10 item 3).
+        self.assertEqual(predict(code, "digest.bin"), set())
+        self.assertEqual(predict("SIGNING_ALGO=ED25519", ".env"),
+                         {"Ed25519"})
+        self.assertEqual(predict("SIGNING_ALGO=ED25519", "notes"),
+                         set())
 
     def test_glued_identifiers_and_hybrid_exclusion(self):
         self.assertIn("Ed25519", predict("key = Ed25519PrivateKey.generate()"))
