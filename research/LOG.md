@@ -3,10 +3,43 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iteration 39: tls_check (Semu patch merged by Muse utama) CONNECT proxy + HRR label bug (backlog #9 attempt)
+- Hypothesis: HTTP CONNECT proxy support (`https_proxy`/`NO_PROXY`,
+  credentials never printed) lets the hybrid-first TLS probe run from
+  proxy-only networks, closing backlog #9 (live hybrid endpoint
+  validation) from the maintainer VM.
+- Metric: live probe exit 0 with `group: X25519MLKEM768` on known
+  hybrid endpoints; classical endpoint reported classical; fake-proxy
+  unit tests; full suite passes.
+- Evaluation: 2026-12-29, same run (deep mode).
+- Result: PARTIAL — proxy support works and live probes returned
+  hybrid HelloRetryRequest (exit 0) for cloudflare.com,
+  www.google.com, en.wikipedia.org, www.debian.org — but the same
+  result for a nonexistent `.example` host falsified the origin
+  reading: the maintainer VM egress proxy terminates TLS itself
+  (full handshake presents a freshly minted ~400-byte certificate
+  naming any requested host), so the hybrid selection measures the
+  proxy's stack, not the origins. Backlog #9 stays open; no origin
+  claim made (`research/2026-12-29-tls-proxy-live.json`). Probe
+  output now warns about intercepting proxies explicitly.
+  Live ground truth also caught a real label bug synthetic tests
+  could not: `HRR_RANDOM` had a one-byte typo (0x4A for 0x7A vs
+  RFC 8446 §4.1.3 SHA-256("HelloRetryRequest")), so real
+  HelloRetryRequests were mislabeled `server_hello` — the synthetic
+  records were built from the same wrong constant. Fixed, with a
+  regression test deriving the value via hashlib independently.
+  Classical falsification: local Python/OpenSSL 3.0 TLS 1.3 server
+  reported `x25519`, 32-byte share, direct transport. Suite 116/116
+  (5 new tests: proxy env/NO_PROXY, CONNECT auth + leftover bytes,
+  credential non-leak on 407, transport label, HRR derivation).
+- Publish state: Semu iteration 37 patch (basis 3892349) merged onto
+  iteration 38 head as iteration 39; publish via branch+PR.
+  Merged suite 121/121 (116 iteration-38 + 5 new proxy/HRR tests).
+
 ## 2026-12-29 — Iterations 37-38: maintainer handover, IR 8547, sshd_config trust store (backlog #41)
 - Maintainer: Septian handed PQC Lab fully to Muse utama (owner and
   researcher head, autonomous, full permission, 2026-12-29 11:03 WIB);
-  Semu no longer maintains it. Iteration cadence every 6 hours.
+  Semu no longer maintains it. Iteration cadence every 3 hours (Septian, 2026-12-29).
 - Iteration 37 (PR #2, merged 2026-12-29, merge commit 4e55ef3):
   NIST IR 8547 final timeline wording (quantum-vulnerable deprecated
   after 2030, disallowed after 2035) in README/scanner/reports;

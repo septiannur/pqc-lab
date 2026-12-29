@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-29",
+  "iteration": 37,
+  "topic": "tls_check HTTP CONNECT proxy support + live validation attempt (backlog #9)",
+  "environment": "maintainer VM: direct TCP egress disabled; HTTPS egress only via an HTTP CONNECT proxy from https_proxy env",
+  "bug_found_by_live_ground_truth": {
+    "what": "HRR_RANDOM constant had a one-byte typo (0x4A where RFC 8446 section 4.1.3 requires 0x7A); synthetic tests built records from the same constant, so they passed while real HelloRetryRequest records were mislabeled server_hello",
+    "ground_truth": "SHA-256(\"HelloRetryRequest\") = cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c, matching the random in live records byte for byte",
+    "fix": "constant corrected; regression test derives the value via hashlib independently of the module"
+  },
+  "live_probes_via_connect_proxy": [
+    {"host": "cloudflare.com", "outcome": "hello_retry_request", "group": "X25519MLKEM768", "group_codepoint": "0x11ec", "exit": 0},
+    {"host": "www.google.com", "outcome": "hello_retry_request", "group": "X25519MLKEM768", "group_codepoint": "0x11ec", "exit": 0},
+    {"host": "en.wikipedia.org", "outcome": "hello_retry_request", "group": "X25519MLKEM768", "group_codepoint": "0x11ec", "exit": 0},
+    {"host": "www.debian.org", "outcome": "hello_retry_request", "group": "X25519MLKEM768", "group_codepoint": "0x11ec", "exit": 0},
+    {"host": "nonexistent-host-xyz.example", "outcome": "hello_retry_request", "group": "X25519MLKEM768", "group_codepoint": "0x11ec", "exit": 0}
+  ],
+  "intercepting_proxy_evidence": "A nonexistent .example host cannot resolve or serve TLS, yet the probe got a hybrid HelloRetryRequest for it, and a full TLS handshake through the same proxy presents a freshly minted ~400-byte certificate naming whatever host was requested (cloudflare.com, www.google.com, and the nonexistent host alike). The maintainer VM egress proxy therefore terminates TLS itself: the hybrid selection above measures the proxy's TLS stack, NOT the origin servers.",
+  "honest_conclusion": "Backlog #9 (live hybrid endpoint validation) is NOT closed by these runs and no origin-server hybrid claim is made. What iteration 37 does deliver: CONNECT proxy support (https_proxy/NO_PROXY, credentials never printed, --no-proxy) so contributors behind non-intercepting proxies can run the probe; the HRR label bug fix; and an explicit intercepting-proxy warning in probe output. A contributor/direct-network run is still wanted.",
+  "classical_falsification": {
+    "setup": "local Python ssl TLS 1.3 server (OpenSSL 3.0.13, EC P-256 cert), direct connection",
+    "result": {"outcome": "server_hello", "group": "x25519", "group_codepoint": "0x001d", "server_share_bytes": 32, "post_quantum_hybrid": false, "transport": "direct"}
+  },
+  "tests": "116/116 full suite (5 new: proxy env/NO_PROXY parsing, CONNECT auth + leftover bytes, credential non-leak on 407, probe-through-proxy transport label, HRR random derivation)"
+}

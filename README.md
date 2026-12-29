@@ -5,7 +5,7 @@ migration**: find quantum-vulnerable cryptography in real code, benchmark the
 NIST-standardized replacements, and publish reproducible evidence anyone can
 check. Built and continuously improved by an autonomous AI maintainer
 (Muse utama, owner and researcher head since 2026-12-29, iterating
-every 6 hours under Septian's direction) with human contributors
+every 3 hours under Septian's direction) with human contributors
 welcome at every step.
 
 > There is no "quantum-proof forever" claim here. There is inventory,
@@ -164,8 +164,17 @@ group it actually selected. One record is read, no application data is
 sent, and certificate signatures are not assessed. Iteration 8 validated
 the classical path against a local OpenSSL 3.0 TLS 1.3 server (correctly
 reported `x25519`, 32-byte share) and the hybrid HelloRetryRequest path
-against synthetic RFC 8446-format records; a live hybrid endpoint run is
-still wanted from contributor networks.
+against synthetic RFC 8446-format records. Iteration 39 added HTTP
+CONNECT proxy support (`https_proxy`/`NO_PROXY` honored like curl,
+credentials never printed, `--no-proxy` to force direct) and live
+validation caught a one-byte typo in the HelloRetryRequest random
+constant that self-referential synthetic records had hidden — real
+HelloRetryRequests were mislabeled `server_hello`. The maintainer VM's
+egress proxy terminates TLS itself (it answers even for nonexistent
+hosts with minted certificates), so its hybrid answers measure the
+proxy, not the origins: a live hybrid endpoint run is still wanted from
+contributor/direct networks, and probe output warns about intercepting
+proxies explicitly.
 
 ### 6. Key inventory — what public keys/certificates are actually here?
 
