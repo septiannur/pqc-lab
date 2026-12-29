@@ -1382,3 +1382,24 @@ class TestUvLock(unittest.TestCase):
             self.assertEqual(len(findings), 1, findings)
             self.assertEqual(findings[0]["dependency_kind"],
                              "lockfile-resolved")
+
+
+class TestManifestParentSkipDir(unittest.TestCase):
+    """Issue #10 item 1: a parent folder named build/ must not skip
+    every manifest in the tree; build/ inside the tree still does."""
+
+    def test_fixture_below_parent_build_matches_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = {}
+            for label, root in (("plain", Path(tmp) / "plain" / "app"),
+                                ("build", Path(tmp) / "build" / "app")):
+                root.mkdir(parents=True)
+                Path(root, "requirements.txt").write_text(
+                    "rsa>=4.9\n", encoding="utf-8")
+                inner = root / "build"
+                inner.mkdir()
+                Path(inner, "requirements.txt").write_text(
+                    "PyNaCl==1.5.0\n", encoding="utf-8")
+                results[label] = scan_manifests(root)
+            self.assertEqual(len(results["plain"]), 1, results)
+            self.assertEqual(results["build"], results["plain"])

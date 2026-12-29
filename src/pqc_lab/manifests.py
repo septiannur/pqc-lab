@@ -1636,10 +1636,25 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "bu
 
 
 def scan_manifests(root: str | Path) -> list[dict]:
+    findings, _files_read = _scan_manifests(root)
+    return findings
+
+
+def _scan_manifests(root: str | Path) -> tuple[list[dict], set[str]]:
+    """Manifest findings plus the relative paths of files actually read.
+
+    The scanner uses the file set so its ``files_scanned`` count (and
+    the no-score-when-0 rule, issue #10 item 1) covers manifest-only
+    trees such as a lone ``pom.xml``.
+    """
     root = Path(root)
     findings: list[dict] = []
+    files_read: set[str] = set()
     for path in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRS for part in path.parts):
+        # Relative parts only: a parent folder of the scan root named
+        # e.g. build/ must not skip the whole tree (issue #10 item 1).
+        relative = path.relative_to(root)
+        if any(part in SKIP_DIRS for part in relative.parts):
             continue
         parser = _PARSERS.get(path.name.lower())
         if parser is None and path.name.lower().endswith(".versions.toml"):
@@ -1665,5 +1680,6 @@ def scan_manifests(root: str | Path) -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        findings.extend(parser(text, str(path.relative_to(root))))
-    return findings
+        files_read.add(str(relative))
+        findings.extend(parser(text, str(relative)))
+    return findings, files_read

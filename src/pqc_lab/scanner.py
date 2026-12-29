@@ -35,6 +35,31 @@ PATTERNS: list[tuple[str, str, str, re.Pattern[str]]] = [
 TEXT_SUFFIXES = {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sol", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".sh"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
+# Snippet masking (issue #10 item 2): a matching line can itself carry the
+# secret (``ed25519_secret: <64 hex>``), and reports get shared. Mask long
+# hex / base64(-url) runs before the snippet is stored or rendered, so
+# neither the JSON nor the Markdown report can contain the key material.
+# 32 chars = 16 bytes hex-encoded, the smallest common key size; shorter
+# runs stay readable. This is not a secret scanner: a secret split across
+# lines, quoted fragments, or encoded in another alphabet can still slip
+# through, so reports of untrusted trees still deserve a skim before
+# sharing.
+_GROUPED_HEX_RUN = re.compile(
+    r"(?<![0-9A-Za-z])(?:[0-9a-fA-F]{2}[:-]){15,}[0-9a-fA-F]{2}(?![0-9A-Za-z])")
+_HEX_RUN = re.compile(
+    r"(?<![0-9A-Za-z])(?:0[xX])?[0-9a-fA-F]{32,}(?![0-9A-Za-z])")
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+
+
+def mask_snippet(text: str) -> str:
+    """Replace long hex/base64 runs with ``[masked-<kind>:<n>chars]``."""
+    text = _GROUPED_HEX_RUN.sub(
+        lambda m: f"[masked-hex:{len(m.group())}chars]", text)
+    text = _HEX_RUN.sub(
+        lambda m: f"[masked-hex:{len(m.group())}chars]", text)
+    return _BASE64_RUN.sub(
+        lambda m: f"[masked-base64:{len(m.group())}chars]", text)
+
 
 @dataclass
 class Finding:
@@ -47,13 +72,21 @@ class Finding:
 
 
 def scan(root: str | Path) -> dict:
-    from .manifests import scan_manifests
+    from .manifests import _scan_manifests
 
     root = Path(root)
     findings: list[Finding] = []
-    files_scanned = 0
+    # Distinct files actually read, across the pattern pass and the
+    # manifest pass (a requirements.txt is read by both, counted once).
+    files_read: set[str] = set()
     for path in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRS for part in path.parts):
+        # Filter on the path *inside* the scan root only (issue #10
+        # item 1): path.parts also contains the root's parent folders,
+        # so scanning e.g. /home/a/build/app used to skip every file
+        # and report a clean 100 without reading anything. A build/ or
+        # node_modules/ directory inside the tree is still skipped.
+        relative = path.relative_to(root)
+        if any(part in SKIP_DIRS for part in relative.parts):
             continue
         if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
             continue
@@ -61,19 +94,28 @@ def scan(root: str | Path) -> dict:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        files_scanned += 1
+        files_read.add(str(relative))
         for lineno, line in enumerate(text.splitlines(), 1):
             for algo, sev, rec, pat in PATTERNS:
                 if pat.search(line):
-                    findings.append(Finding(algo, sev, str(path.relative_to(root)), lineno, line.strip()[:160], rec))
-    manifest_findings = scan_manifests(root)
+                    # Mask before truncating: truncating first could
+                    # leave a partial secret at the snippet's edge.
+                    snippet = mask_snippet(line.strip())[:160]
+                    findings.append(Finding(algo, sev, str(relative),
+                                            lineno, snippet, rec))
+    manifest_findings, manifest_files = _scan_manifests(root)
+    files_read |= manifest_files
+    files_scanned = len(files_read)
     all_findings = [asdict(f) for f in findings] + manifest_findings
     high = sum(1 for f in all_findings if f["severity"] == "high")
     medium = sum(1 for f in all_findings if f["severity"] == "medium")
     info = sum(1 for f in all_findings if f["severity"] == "info")
     # Readiness score: 100 = no vulnerable patterns found (triage only).
-    # Info findings (PQC libraries present) do not deduct.
-    score = max(0, 100 - high * 12 - medium * 4)
+    # Info findings (PQC libraries present) do not deduct. A scan that
+    # read 0 files gets no score at all (None, JSON null) instead of a
+    # clean-looking 100: nothing was examined, so nothing was proven.
+    score = (max(0, 100 - high * 12 - medium * 4)
+             if files_scanned else None)
     by_algo: dict[str, int] = {}
     for f in all_findings:
         by_algo[f["algorithm"]] = by_algo.get(f["algorithm"], 0) + 1
@@ -96,7 +138,10 @@ def to_markdown(report: dict) -> str:
         f"- Target: `{report['target']}`",
         f"- Files scanned: {report['files_scanned']}",
         f"- Findings: {report['summary']['total']} (high {report['summary']['high']}, medium {report['summary']['medium']})",
-        f"- Readiness score (triage): **{report['readiness_score']}/100**",
+        ("- Readiness score (triage): **not scored — 0 files were read**, "
+         "so no readiness claim is made"
+         if report["readiness_score"] is None else
+         f"- Readiness score (triage): **{report['readiness_score']}/100**"),
         "",
         f"> {report['caveat']}",
         "",
@@ -104,7 +149,7 @@ def to_markdown(report: dict) -> str:
         "|---|---|---|---|---|",
     ]
     for f in report["findings"]:
-        snippet = f["snippet"].replace("|", "\\|")
+        snippet = mask_snippet(f["snippet"]).replace("|", "\\|")
         lines.append(f"| {f['algorithm']} | {f['severity']} | {f['file']}:{f['line']} | `{snippet}` | {f['recommendation']} |")
     if not report["findings"]:
         lines.append("| — | — | — | No vulnerable patterns found | Keep inventory current; re-scan on dependency changes. |")
@@ -133,7 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.cbom_out).write_text(
             json.dumps(to_cbom(report, inventory=inventory(args.target)),
                        indent=2), encoding="utf-8")
-    print(json.dumps({"readiness_score": report["readiness_score"], **report["summary"]}, indent=2))
+    # files_scanned is printed next to the score so a 0-file scan is
+    # visible in the terminal, not only in the JSON report file.
+    print(json.dumps({"files_scanned": report["files_scanned"],
+                      "readiness_score": report["readiness_score"],
+                      **report["summary"]}, indent=2))
     return 0
 
 

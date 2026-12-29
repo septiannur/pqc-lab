@@ -3334,9 +3334,14 @@ def inventory(root: str | Path, now=None,
               expiring_within_days: int = 30) -> dict:
     root = Path(root)
     moment = _coerce_now(now) if now is not None else datetime.now(timezone.utc)
+    # Relative parts only (issue #10 item 1): p.parts includes the
+    # root's parent folders, so inventorying a tree below a parent
+    # named e.g. node_modules/ or venv/ used to read 0 files and
+    # still exit 0. Skip dirs *inside* the tree are still skipped.
     paths = [root] if root.is_file() else sorted(
         p for p in root.rglob("*")
-        if p.is_file() and not any(part in _SKIP_DIRS for part in p.parts))
+        if p.is_file() and not any(
+            part in _SKIP_DIRS for part in p.relative_to(root).parts))
     assets: list[dict] = []
     texts: dict[str, str] = {}
     private_skipped = 0
@@ -3631,7 +3636,8 @@ def main(argv: list[str] | None = None) -> int:
 
         Path(args.cbom_out).write_text(
             json.dumps(inventory_to_cbom(report), indent=2), encoding="utf-8")
-    print(json.dumps(report["summary"], indent=2))
+    print(json.dumps({"files_scanned": report["files_scanned"],
+                      **report["summary"]}, indent=2))
     for asset in report["assets"]:
         flag = {True: "VULNERABLE", False: "PQC", None: "UNKNOWN"}[
             asset["quantum_vulnerable"]]

@@ -1956,3 +1956,25 @@ class TestOidCoverageIter44(unittest.TestCase):
             self.assertEqual(
                 algorithm["cryptoProperties"]
                 ["algorithmProperties"]["primitive"], "signature")
+
+
+class TestInventoryParentSkipDir(unittest.TestCase):
+    """Issue #10 item 1: a parent folder named node_modules/ (or
+    venv/ etc.) must not make the inventory read 0 files; a skip
+    directory inside the tree is still skipped."""
+
+    def test_tree_below_parent_node_modules_is_inventoried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "node_modules" / "app"
+            root.mkdir(parents=True)
+            Path(root, "keys.txt").write_text(
+                _ssh_line("ssh-ed25519", [b"\x01" * 32]),
+                encoding="utf-8")
+            inner = root / "node_modules"
+            inner.mkdir()
+            Path(inner, "keys.txt").write_text(
+                _ssh_line("ssh-ed25519", [b"\x02" * 32]),
+                encoding="utf-8")
+            report = inventory(root)
+            self.assertEqual(report["files_scanned"], 1)
+            self.assertEqual(report["summary"]["total"], 1, report)
