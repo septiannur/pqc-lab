@@ -3,6 +3,33 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iteration 42: PEM label coverage (backlog #44)
+- Hypothesis: `TRUSTED CERTIFICATE`, `RSA PUBLIC KEY` (PKCS#1) and
+  `CERTIFICATE REQUEST` (PKCS#10) blocks are real public-key assets
+  that `key_inventory` silently skipped, so a tree holding only
+  those reported zero quantum-vulnerable assets -- a false clean.
+- Metric: real OpenSSL-generated assets inventoried 4/4 (was 1/4:
+  only the plain `CERTIFICATE`); trusted-certificate fingerprint
+  equals `openssl x509 -fingerprint -sha256`; malformed variants
+  rejected; CBOM validates against the pinned official CycloneDX
+  1.6 schema; full suite passes.
+- Evaluation: 2026-12-29, same run.
+- Result: PASS -- suite 140/140 (10 new tests). Trusted certificates
+  parse as certificates with `openssl_trust_settings_present`
+  recorded, never evaluated (aux trailing bytes must be exactly one
+  SEQUENCE); PKCS#1 keys need exactly modulus+exponent positive
+  INTEGERs; CSRs are vulnerable when the subject key or the
+  classical proof-of-possession signature is classical, unknown
+  signature OID + PQC subject stays unknown, CSR signature itself
+  not verified. CBOM emits CSRs as related-crypto-material `other`,
+  never as certificates. Remaining silent PEM labels (CRL/PKCS7/
+  parameters) and X.690 OID first-arc decoding are backlog #45/#46.
+- Standards check (same run): FN-DSA/FIPS 206 and HQC still have no
+  published draft (NIST CSRC list updated 2026-12-10, secondary
+  trackers to 2026-12-17 agree); draft-ietf-tls-mlkem-11 remains in
+  the RFC Editor queue with no RFC number. No label changes needed;
+  Falcon/HQC stay pre-standard, pure ML-KEM stays not-hybrid.
+
 ## 2026-12-29 — Iteration 41: offer all RFC 10024 hybrids (backlog #43)
 - Sources: RFC 10024 (Standards Track, Aug 2026) defines three hybrid
   groups X25519MLKEM768 0x11EC (Recommended Y), SecP256r1MLKEM768

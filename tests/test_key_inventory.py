@@ -1542,3 +1542,119 @@ class TestSshdConfigTrustStore(unittest.TestCase):
         report = self._tree({"user-cert.pub": _TRUST_USER_CERT + "\n"})
         self.assertEqual(self._user_cert(report)["sshd_trust_status"],
                          "no_sshd_config_in_tree")
+
+
+class TestPemLabelCoverage(unittest.TestCase):
+    """Iteration 42 (backlog #44): TRUSTED CERTIFICATE, RSA PUBLIC
+    KEY and CERTIFICATE REQUEST blocks were silently skipped, so a
+    tree holding only those read as zero quantum-vulnerable assets.
+    """
+
+    def _csr(self, spki_der, sig_oid="1.2.840.113549.1.1.11"):
+        subject = _name([[("2.5.4.3", 0x0C, b"csr.example")]])
+        info = _tlv(0x30, _tlv(0x02, b"\x00") + subject + spki_der
+                    + _tlv(0xA0, b""))
+        return _tlv(0x30, info + _tlv(0x30, _oid(sig_oid))
+                    + _tlv(0x03, b"\x00\xff"))
+
+    def test_trusted_certificate_fingerprint_is_cert_only(self):
+        cert = _cert(_spki("1.2.840.113549.1.1.1"))
+        aux = _tlv(0x30, _tlv(0x30, _oid("1.3.6.1.5.5.7.3.1")))
+        assets, _ = inventory_text(
+            _pem("TRUSTED CERTIFICATE", cert + aux), "trusted.pem")
+        self.assertEqual(len(assets), 1)
+        asset = assets[0]
+        self.assertEqual(asset["kind"], "certificate")
+        self.assertEqual(asset["pem_label"], "TRUSTED CERTIFICATE")
+        self.assertTrue(asset["openssl_trust_settings_present"])
+        import hashlib
+        self.assertEqual(asset["fingerprint_sha256"],
+                         hashlib.sha256(cert).hexdigest())
+        self.assertTrue(asset["quantum_vulnerable"])
+
+    def test_trusted_certificate_trailing_garbage_rejected(self):
+        cert = _cert(_spki("1.2.840.113549.1.1.1"))
+        assets, _ = inventory_text(
+            _pem("TRUSTED CERTIFICATE", cert + b"\x05\x00"), "t.pem")
+        self.assertEqual(assets, [])
+
+    def test_rsa_public_key_pkcs1(self):
+        modulus = (1 << 2047) | 1
+        der = _tlv(0x30, _tlv(0x02, b"\x00" + modulus.to_bytes(256, "big"))
+                   + _tlv(0x02, (65537).to_bytes(3, "big")))
+        assets, _ = inventory_text(_pem("RSA PUBLIC KEY", der), "rsa.pem")
+        self.assertEqual(len(assets), 1)
+        asset = assets[0]
+        self.assertEqual(asset["algorithm"], "RSA")
+        self.assertEqual(asset["key_bits"], 2048)
+        self.assertEqual(asset["public_exponent"], 65537)
+        self.assertTrue(asset["quantum_vulnerable"])
+
+    def test_rsa_public_key_malformed_rejected(self):
+        for der in (_tlv(0x30, _tlv(0x02, b"\x01")),
+                    _tlv(0x30, _tlv(0x02, b"\x00") + _tlv(0x02, b"\x03")),
+                    _tlv(0x30, _tlv(0x02, b"\x05") + _tlv(0x02, b"\x03")
+                         + _tlv(0x02, b"\x03"))):
+            assets, _ = inventory_text(_pem("RSA PUBLIC KEY", der), "r.pem")
+            self.assertEqual(assets, [])
+
+    def test_certificate_request_classical_subject_and_signature(self):
+        der = self._csr(_spki("1.2.840.113549.1.1.1"))
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE REQUEST", der), "req.csr")
+        self.assertEqual(len(assets), 1)
+        asset = assets[0]
+        self.assertEqual(asset["kind"], "certificate-request")
+        self.assertEqual(asset["subject"], "CN=csr.example")
+        self.assertEqual(asset["signature_algorithm"],
+                         "sha256WithRSAEncryption")
+        self.assertTrue(asset["quantum_vulnerable"])
+
+    def test_certificate_request_pqc_subject_classical_signature(self):
+        # ML-DSA-65 subject (2.16.840.1.101.3.4.3.18) signed with RSA:
+        # the classical proof-of-possession signature still counts.
+        der = self._csr(_spki("2.16.840.1.101.3.4.3.18"))
+        assets, _ = inventory_text(
+            _pem("NEW CERTIFICATE REQUEST", der), "req.csr")
+        asset = assets[0]
+        self.assertEqual(asset["pem_label"], "NEW CERTIFICATE REQUEST")
+        self.assertFalse(asset["subject_quantum_vulnerable"])
+        self.assertTrue(asset["signature_quantum_vulnerable"])
+        self.assertTrue(asset["quantum_vulnerable"])
+
+    def test_certificate_request_pqc_subject_and_signature(self):
+        der = self._csr(_spki("2.16.840.1.101.3.4.3.18"),
+                        sig_oid="2.16.840.1.101.3.4.3.18")
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE REQUEST", der), "req.csr")
+        self.assertFalse(assets[0]["quantum_vulnerable"])
+
+    def test_certificate_request_unknown_signature_stays_unknown(self):
+        der = self._csr(_spki("2.16.840.1.101.3.4.3.18"),
+                        sig_oid="1.2.3.4.5")
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE REQUEST", der), "req.csr")
+        self.assertIsNone(assets[0]["quantum_vulnerable"])
+
+    def test_certificate_request_malformed_rejected(self):
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE REQUEST", _tlv(0x30, _tlv(0x02, b"\x00"))),
+            "req.csr")
+        self.assertEqual(assets, [])
+
+    def test_certificate_request_cbom_is_other_not_certificate(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        der = self._csr(_spki("1.2.840.113549.1.1.1"))
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE REQUEST", der), "req.csr")
+        cbom = inventory_to_cbom({"assets": assets},
+                                 timestamp="2026-12-29T00:00:00Z")
+        kinds = [c["cryptoProperties"]["assetType"]
+                 for c in cbom["components"]]
+        self.assertNotIn("certificate", kinds)
+        csr = [c for c in cbom["components"]
+               if c["bom-ref"].startswith("crypto/certificate-request/")]
+        self.assertEqual(len(csr), 1)
+        self.assertEqual(
+            csr[0]["cryptoProperties"]["relatedCryptoMaterialProperties"]
+            ["type"], "other")

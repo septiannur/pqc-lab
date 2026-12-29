@@ -181,6 +181,10 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "path_len_exceeded", "key_usage_status",
                       "key_usage_critical",
                       "issuer_constraint_status", "revocation_status",
+                      "pem_label", "openssl_trust_settings_present",
+                      "public_exponent",
+                      "subject_quantum_vulnerable",
+                      "signature_quantum_vulnerable",
                       "ssh_line_kind", "ssh_marker",
                       "cert_authority_line", "revoked_marker",
                       "principals_any", "trust_status", "sshd_trust_status",
@@ -286,6 +290,26 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                     "assetType": "related-crypto-material",
                     "relatedCryptoMaterialProperties": {
                         "type": "other",
+                    },
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+        elif kind == "certificate-request":
+            # A PKCS#10 request is not a certificate and not bare key
+            # material: related material of type "other", with the
+            # subject algorithm ref and kind property carrying detail.
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/certificate-request/{i}-{_slug(algorithm)}",
+                "name": f"{algorithm} certificate request "
+                        f"({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "other",
+                        "algorithmRef": ref,
                     },
                 },
                 "evidence": {"occurrences": [

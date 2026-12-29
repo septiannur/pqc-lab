@@ -306,3 +306,23 @@ Every iteration records, before implementation:
     offered order 0x11EC/0x11EB/0x11ED then classical, synthetic HRR
     for both NIST-curve hybrids, pure ML-KEM labelled not hybrid,
     suite 130/130.)
+44. ~~PEM label coverage: `TRUSTED CERTIFICATE` (OpenSSL aux trust
+    settings), `RSA PUBLIC KEY` (PKCS#1) and `CERTIFICATE REQUEST` /
+    `NEW CERTIFICATE REQUEST` (PKCS#10) blocks were silently skipped,
+    so a tree holding only those read as zero vulnerable assets.~~
+    Done 2026-12-29 (iteration 42; real OpenSSL 3.0 assets 1/4 -> 4/4
+    inventoried, trusted-cert fingerprint matches `openssl x509
+    -fingerprint`, CSR vulnerable when subject key or classical
+    proof-of-possession signature, CBOM pinned-schema VALID, suite
+    140/140; aux trust settings recorded present, never evaluated,
+    CSR signature not verified).
+45. Remaining PEM labels (`X509 CRL`, `PKCS7`, `DH PARAMETERS`,
+    `EC PARAMETERS`, ...) are still skipped silently: inventory or
+    at least count them by label in the summary so absence is never
+    mistaken for a clean tree. Metric: labeled-fixture recall per
+    label, malformed blocks rejected, no guessed algorithm.
+46. OID first-subidentifier decoding per X.690 (multi-byte base-128
+    first arc, `2.x` with x>=48) plus HashSLH-DSA / composite ML-DSA
+    OID mapping after primary-source verification (RFC 10073 and
+    the SLH-DSA hash-variant assignments); metric: constructed DER
+    round-trips for 2.48/2.999 and each newly mapped OID.
