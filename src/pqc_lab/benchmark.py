@@ -46,12 +46,15 @@ def benchmark_oqs(iterations: int = 20) -> dict | None:
                     decap_ok = kem2.decap_secret(ct2) == ss2
                 results["algorithms"][name] = {
                     "type": "KEM",
+                    "standard_status": ("FIPS 203 standardized" if name.startswith("ML-KEM")
+                                        else "pre-standard Kyber draft (not ML-KEM); "
+                                             "fallback only, do not report as standardized"),
                     "public_key_bytes": len(pk),
                     "ciphertext_bytes": len(ct),
                     "shared_secret_bytes": len(ss),
                     "decap_ok": bool(decap_ok),
                     "keygen_us": _timeit(_keygen, iterations),
-                    "encap_us": _timeit(lambda: oqs.KeyEncapsulation(name).encap_secret(pk), iterations),
+                    "encap_us": _timeit(lambda: kem.encap_secret(pk), iterations),
                 }
             break
         except Exception as exc:  # build may not expose it
@@ -67,6 +70,10 @@ def benchmark_oqs(iterations: int = 20) -> dict | None:
                 sig_iterations = 5 if "SLH" in name or "SPHINCS" in name else iterations
                 results["algorithms"][name] = {
                     "type": "signature",
+                    "standard_status": ("FIPS 204 standardized" if name.startswith("ML-DSA")
+                                        else "FIPS 205 standardized" if "SLH" in name
+                                        else "pre-standard SPHINCS+ (superseded by SLH-DSA, "
+                                             "FIPS 205); fallback only"),
                     "public_key_bytes": len(pk),
                     "signature_bytes": len(signature),
                     "verify_ok": bool(ok),

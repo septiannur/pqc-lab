@@ -19,8 +19,12 @@ reads one server record and closes. It therefore proves what the server
 session negotiated, and it says nothing about certificate signatures
 (which remain classical ECDSA/RSA in current deployments).
 
-Exit codes: 0 = hybrid group selected/requested, 1 = classical or
-undetermined group, 2 = probe error (DNS/connect/alert/parse).
+Exit codes: 0 = standardized ML-KEM hybrid group (0x11EB/0x11EC/0x11ED)
+selected/requested, 1 = classical, pre-standard Kyber draft hybrid
+(0x6399/0x639A), or undetermined group, 2 = probe error
+(DNS/connect/alert/parse). Pre-standard draft hybrids are reported via
+``pre_standard_hybrid``/``group_status`` and never counted as the
+standardized verdict.
 """
 from __future__ import annotations
 
@@ -39,6 +43,7 @@ GROUPS = {
     0x11EC: "X25519MLKEM768",
     0x11ED: "SecP384r1MLKEM1024",
     0x6399: "X25519Kyber768Draft00",
+    0x639A: "SecP256r1Kyber768Draft00",
     0x001D: "x25519",
     0x0017: "secp256r1",
     0x0018: "secp384r1",
@@ -47,7 +52,12 @@ GROUPS = {
     0x0100: "ffdhe2048",
     0x0101: "ffdhe3072",
 }
-HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED, 0x6399}
+# Standardized ML-KEM hybrid groups (IANA, draft-ietf-tls-mlkem).
+HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED}
+# Pre-standard Kyber draft hybrids: post-quantum in intent, but NOT the
+# standardized ML-KEM groups. A server selecting one is not counted as a
+# standardized hybrid verdict.
+PRE_STANDARD_HYBRID_GROUPS = {0x6399, 0x639A}
 OFFERED_GROUPS = [0x11EC, 0x001D, 0x0017, 0x0018]
 
 # RFC 8446 section 4.1.3: HelloRetryRequest is a ServerHello with this
@@ -133,6 +143,8 @@ def parse_server_record(record: bytes) -> dict:
         "group_codepoint": None,
         "server_share_bytes": None,
         "post_quantum_hybrid": False,
+        "pre_standard_hybrid": False,
+        "group_status": None,
     }
     if pos + 2 > len(body):
         return result  # TLS 1.2 ServerHello without extensions
@@ -153,6 +165,12 @@ def parse_server_record(record: bytes) -> dict:
             result["group_codepoint"] = f"0x{group:04x}"
             result["group"] = GROUPS.get(group, f"unknown-0x{group:04x}")
             result["post_quantum_hybrid"] = group in HYBRID_GROUPS
+            result["pre_standard_hybrid"] = group in PRE_STANDARD_HYBRID_GROUPS
+            result["group_status"] = (
+                "standardized-mlkem-hybrid" if group in HYBRID_GROUPS else
+                "pre-standard-kyber-draft-hybrid (not ML-KEM; migrate to "
+                "0x11EC X25519MLKEM768)" if group in PRE_STANDARD_HYBRID_GROUPS
+                else "classical")
             if ext_len >= 4:  # ServerHello form carries the share itself
                 result["server_share_bytes"] = struct.unpack(
                     ">H", ext_body[2:4])[0]

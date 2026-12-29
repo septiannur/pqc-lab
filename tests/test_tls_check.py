@@ -56,6 +56,15 @@ class TestTlsCheck(unittest.TestCase):
         self.assertEqual(result["group"], "x25519")
         self.assertFalse(result["post_quantum_hybrid"])
 
+    def test_pre_standard_kyber_draft_not_standardized_verdict(self):
+        for group, name in ((0x6399, "X25519Kyber768Draft00"),
+                            (0x639A, "SecP256r1Kyber768Draft00")):
+            result = parse_server_record(server_record(group=group, hrr=True))
+            self.assertEqual(result["group"], name)
+            self.assertFalse(result["post_quantum_hybrid"])
+            self.assertTrue(result["pre_standard_hybrid"])
+            self.assertIn("pre-standard", result["group_status"])
+
     def test_alert_and_truncation(self):
         alert = b"\x15\x03\x03\x00\x02\x02\x28"
         self.assertEqual(parse_server_record(alert)["outcome"], "alert")

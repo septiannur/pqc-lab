@@ -23,7 +23,7 @@ class TestScanner(unittest.TestCase):
             algos = report["summary"]["by_algorithm"]
             self.assertEqual(report["files_scanned"], 1)
             self.assertGreaterEqual(algos.get("RSA", 0), 1)
-            self.assertGreaterEqual(algos.get("ECDSA/secp256k1", 0), 1)
+            self.assertGreaterEqual(algos.get("ECDSA (P-256/P-384/P-521/secp256k1)", 0), 1)
             self.assertGreaterEqual(algos.get("Ed25519", 0), 1)
             self.assertGreaterEqual(algos.get("Diffie-Hellman/ECDH", 0), 1)
             self.assertLess(report["readiness_score"], 100)
