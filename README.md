@@ -152,6 +152,8 @@ post the public key too.
 ```bash
 PYTHONPATH=src python3 -m pqc_lab.tls_check www.cloudflare.com
 # exit 0 = X25519MLKEM768 hybrid selected, 1 = classical, 2 = probe error
+PYTHONPATH=src python3 -m pqc_lab.tls_check www.cloudflare.com --verify-peer
+# + terminator check: is the peer the origin or an intercepting proxy?
 ```
 
 Stdlib-only wire probe: Python's `ssl` does not expose the negotiated
@@ -174,7 +176,19 @@ egress proxy terminates TLS itself (it answers even for nonexistent
 hosts with minted certificates), so its hybrid answers measure the
 proxy, not the origins: a live hybrid endpoint run is still wanted from
 contributor/direct networks, and probe output warns about intercepting
-proxies explicitly.
+proxies explicitly. Iteration 40 added `--verify-peer` (backlog #42):
+full handshakes on separate connections check the peer leaf certificate
+(SAN vs host, validity vs the CA/B Forum public maximum for its
+issuance date, chain vs the system store — which includes locally
+installed roots, so a pass does not prove origin), and through a proxy
+a random `.invalid` control host (RFC 2606/6761, guaranteed never to
+resolve) is handshaked too: if that completes, interception is
+*proven*, the group verdict is relabeled as the terminator's, and the
+exit code is 1 even for a hybrid group. Live on the maintainer VM this
+flags its own egress proxy (`intercepting_terminator_proven`, minted
+401-byte leaf valid 1975–4096) while the hybrid group verdict itself
+stays unchanged; a local OpenSSL server falsification stays merely
+`suspicious_signals`, never "proven".
 
 ### 6. Key inventory — what public keys/certificates are actually here?
 

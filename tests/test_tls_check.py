@@ -1,18 +1,24 @@
 import base64
 import hashlib
+import shutil
 import socket
+import ssl
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from pqc_lab import tls_check  # noqa: E402
 from pqc_lab.tls_check import (  # noqa: E402
-    HRR_RANDOM, build_client_hello, connect_via_proxy, parse_server_record,
-    proxy_from_env)
+    HRR_RANDOM, assess_peer_certificate, build_client_hello,
+    connect_via_proxy, hostname_matches_san, parse_server_record,
+    proxy_from_env, verify_terminator)
 
 
 def server_record(group=None, share_len=0, hrr=False, tls13=True):
@@ -181,6 +187,129 @@ class TestProxySupport(unittest.TestCase):
         self.assertEqual(result["group"], "X25519MLKEM768")
         self.assertEqual(result["transport"], "http-connect-proxy")
         self.assertNotIn("127.0.0.1", str(result))  # no proxy address
+
+
+class TestTerminatorVerification(unittest.TestCase):
+    """Backlog #42: minted-cert proxy flagged, real origin passes."""
+
+    def test_san_matching_rules(self):
+        self.assertTrue(hostname_matches_san("example.com", ["example.com"]))
+        self.assertTrue(hostname_matches_san("EXAMPLE.com.", ["example.com"]))
+        self.assertTrue(hostname_matches_san("www.example.com",
+                                             ["*.example.com"]))
+        self.assertFalse(hostname_matches_san("example.com",
+                                              ["*.example.com"]))
+        self.assertFalse(hostname_matches_san("a.b.example.com",
+                                              ["*.example.com"]))
+        self.assertFalse(hostname_matches_san("badexample.com",
+                                              ["*.example.com"]))
+        self.assertFalse(hostname_matches_san("example.com", []))
+
+    def _asset(self, **overrides):
+        asset = {
+            "subject": "CN=example.com", "issuer": "CN=Public CA",
+            "subject_alt_names": ["example.com"],
+            "not_valid_before": "2026-12-01T00:00:00Z",
+            "not_valid_after": "2027-02-01T00:00:00Z",
+            "signature_algorithm": "ecdsa-with-SHA256",
+            "fingerprint_sha256": "ab" * 32,
+        }
+        asset.update(overrides)
+        return asset
+
+    def test_clean_public_certificate_has_no_signals(self):
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        assessed = assess_peer_certificate("example.com", self._asset(),
+                                           now=now)
+        self.assertEqual(assessed["signals"], [])
+        self.assertTrue(assessed["san_names_host"])
+        self.assertEqual(assessed["validity_days"], 62.0)
+
+    def test_minted_certificate_signals(self):
+        # Iteration 39/40 live shape: SAN names the host, but validity
+        # spans millennia -- impossible for a public CA (CA/B max).
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        assessed = assess_peer_certificate(
+            "example.com",
+            self._asset(not_valid_before="1975-01-01T00:00:00Z",
+                        not_valid_after="4096-01-01T00:00:00Z"),
+            now=now)
+        self.assertEqual(
+            assessed["signals"],
+            ["validity_774680d_exceeds_public_max_398d"])
+
+    def test_validity_schedule_by_issuance_date(self):
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        # Issued after 2026-03-15: 200-day public maximum, so a
+        # 300-day certificate signals even though 398 would pass.
+        assessed = assess_peer_certificate(
+            "example.com",
+            self._asset(not_valid_before="2026-06-01T00:00:00Z",
+                        not_valid_after="2027-03-28T00:00:00Z"),
+            now=now)
+        self.assertIn("validity_300d_exceeds_public_max_200d",
+                      assessed["signals"])
+
+    def test_san_mismatch_expired_self_issued_signals(self):
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        assessed = assess_peer_certificate(
+            "example.com",
+            self._asset(subject_alt_names=["other.example"],
+                        not_valid_after="2026-12-15T00:00:00Z",
+                        issuer="CN=example.com"),
+            now=now)
+        self.assertEqual(assessed["signals"],
+                         ["san_does_not_name_host", "expired",
+                          "self_issued"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl required")
+    def test_local_tls_server_direct_is_suspicious_not_proven(self):
+        # Ground truth: a real local TLS server with a short-lived
+        # self-signed SAN=localhost certificate. Direct transport runs
+        # no control host, so interception can never be "proven" here;
+        # self-issued + unverified chain = suspicious signals only.
+        with tempfile.TemporaryDirectory() as tmp:
+            cert, key = f"{tmp}/cert.pem", f"{tmp}/key.pem"
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "ec",
+                 "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                 "-keyout", key, "-out", cert, "-days", "30",
+                 "-subj", "/CN=localhost",
+                 "-addext", "subjectAltName=DNS:localhost"],
+                check=True, capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            listener = socket.socket()
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(4)
+            port = listener.getsockname()[1]
+
+            def serve():
+                # unverified inspection + verified attempt
+                for _ in range(2):
+                    conn, _ = listener.accept()
+                    try:
+                        with context.wrap_socket(conn, server_side=True):
+                            pass
+                    except (ssl.SSLError, OSError):
+                        pass
+                listener.close()
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            result = verify_terminator("localhost", port, timeout=5,
+                                       use_proxy=False)
+            thread.join(timeout=5)
+        self.assertEqual(result["transport"], "direct")
+        self.assertEqual(result["verdict"], "suspicious_signals")
+        self.assertFalse(result["origin_claim_supported"])
+        self.assertFalse(result["system_store_chain_verified"])
+        self.assertIsNone(result["control_host_check"])
+        peer = result["peer_certificate"]
+        self.assertTrue(peer["san_names_host"])
+        self.assertIn("self_issued", peer["signals"])
+        self.assertNotIn("san_does_not_name_host", peer["signals"])
 
 
 if __name__ == "__main__":

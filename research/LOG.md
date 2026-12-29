@@ -3,6 +3,40 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iteration 40: tls_check --verify-peer terminator verification (backlog #42)
+- Hypothesis: completing full handshakes (stdlib ssl, separate
+  connections, no application data) after the group probe detects an
+  intercepting TLS terminator in-band: peer leaf SAN vs host, validity
+  vs the CA/B Forum Baseline Requirements 6.3.2 public maximum by
+  issuance date (398d before 2026-03-15, then 200/100/47d, ballot
+  SC081), chain vs the system store, plus -- through a proxy -- a
+  random `.invalid` control-host handshake (RFC 2606/6761: guaranteed
+  never to resolve, so completion proves a terminator minted it).
+- Metric: minted-cert proxy flagged proven with group verdict
+  unchanged and exit 1; local real TLS server never "proven"; full
+  suite passes.
+- Evaluation: 2026-12-29, same run (deep mode).
+- Result: PASS — live `cloudflare.com --verify-peer` via the
+  maintainer VM egress proxy: group still `X25519MLKEM768` HRR, but
+  terminator `intercepting_terminator_proven`, `origin_claim_supported:
+  false`, exit 1. Peer leaf: 401 bytes, SAN names the host, validity
+  1975-01-01 to 4096-01-01 (774,680 days, signal
+  `validity_774680d_exceeds_public_max_398d`); system-store chain
+  verification *passes* because the intercepting CA is installed in
+  this VM's trust store -- recorded explicitly as why chain checks
+  alone cannot prove origin. Control host
+  `pqc-lab-control-<random>.invalid` completed a handshake with a
+  certificate naming it: proof. Falsification: local OpenSSL server
+  (self-signed SAN=localhost, 30d, direct) = `suspicious_signals`
+  only, no control host on direct transport. Honest limits:
+  `no_interception_signal` is not proof of origin (short-lived minted
+  certs + refusing `.invalid` would pass; control failure proves
+  nothing -- `.example` CONNECT was refused the same day); leaf
+  signals are heuristics private PKI can trip. Backlog #9 stays open.
+  Suite 127/127 (6 new tests). Evidence:
+  `research/2026-12-29-tls-terminator-live.json` (local CA name
+  withheld from the public record).
+
 ## 2026-12-29 — Iteration 39: tls_check (Semu patch merged by Muse utama) CONNECT proxy + HRR label bug (backlog #9 attempt)
 - Hypothesis: HTTP CONNECT proxy support (`https_proxy`/`NO_PROXY`,
   credentials never printed) lets the hybrid-first TLS probe run from

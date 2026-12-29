@@ -287,10 +287,15 @@ Every iteration records, before implementation:
     conditional, AuthorizedPrincipalsCommand recorded never
     executed, unresolved paths reported never guessed, suite
     116/116).
-42. TLS terminator verification for proxied probes: complete the
+42. ~~TLS terminator verification for proxied probes: complete the
     handshake (stdlib ssl) after the group probe and check the peer
     certificate chain/SAN against the requested host, so an
     intercepting proxy is detected in-band instead of by the
     nonexistent-host falsification iteration 39 needed; metric:
     minted-cert proxy flagged, real origin cert passes, group verdict
-    unchanged.
+    unchanged.~~ Done 2026-12-29 (iteration 40, `--verify-peer`;
+    maintainer-VM egress proxy proven intercepting in-band via a
+    random `.invalid` control handshake + 1975–4096 minted leaf,
+    group verdict unchanged, exit 1; local OpenSSL server stays
+    suspicious-only, suite 127/127. `no_interception_signal` is
+    explicitly not proof of origin.)
