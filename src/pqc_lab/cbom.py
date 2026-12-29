@@ -156,8 +156,10 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
         kind = asset.get("kind", "public-key")
         # A KRL is revocation data, not an algorithm or key: it gets
         # no algorithm component (that would invent one).
-        ref = None if kind in ("ssh-krl", "sshd-config") else algorithm_ref(
-            algorithm, vulnerable)
+        # A PKCS#7 container likewise: content type is not an
+        # algorithm, so no algorithm component is invented for it.
+        ref = None if kind in ("ssh-krl", "sshd-config", "pkcs7") \
+            else algorithm_ref(algorithm, vulnerable)
         properties = [
             {"name": "pqc-lab:kind", "value": kind},
             {"name": "pqc-lab:algorithm", "value": algorithm},
@@ -182,7 +184,11 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "key_usage_critical",
                       "issuer_constraint_status", "revocation_status",
                       "pem_label", "openssl_trust_settings_present",
-                      "public_exponent",
+                      "public_exponent", "content_type",
+                      "embedded_certificates", "embedded_crls",
+                      "revoked_certificates", "this_update",
+                      "next_update", "prime_bits", "curve_oid",
+                      "fingerprint_sha256",
                       "subject_quantum_vulnerable",
                       "signature_quantum_vulnerable",
                       "ssh_line_kind", "ssh_marker",
@@ -291,6 +297,30 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                     "relatedCryptoMaterialProperties": {
                         "type": "other",
                     },
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+        elif kind in ("certificate-revocation-list", "dh-parameters",
+                      "ec-parameters", "pkcs7"):
+            # Revocation lists, domain parameters and PKCS#7
+            # containers are not certificates and not bare key
+            # material: related material of type "other". The
+            # algorithm ref (signature algorithm for a CRL, DH/EC
+            # for parameters) carries the classification; a PKCS#7
+            # container gets none.
+            props = {"type": "other"}
+            if ref is not None:
+                props["algorithmRef"] = ref
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/{kind}/{i}-{_slug(algorithm)}",
+                "name": f"{algorithm} {kind} "
+                        f"({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": props,
                 },
                 "evidence": {"occurrences": [
                     {"location": str(asset.get("file", ""))}]},

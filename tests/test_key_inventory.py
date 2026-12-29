@@ -1658,3 +1658,163 @@ class TestPemLabelCoverage(unittest.TestCase):
         self.assertEqual(
             csr[0]["cryptoProperties"]["relatedCryptoMaterialProperties"]
             ["type"], "other")
+
+
+class TestRemainingPemLabels(unittest.TestCase):
+    """Iteration 43 (backlog #45): X509 CRL, DH PARAMETERS,
+    EC PARAMETERS and PKCS7 blocks were silently skipped -- a tree
+    holding only those (real OpenSSL assets) read as zero assets,
+    exit 0. Unhandled labels and malformed handled-label blocks are
+    now counted by label in the summary instead of dropped.
+    """
+
+    def _crl(self, sig_oid="1.2.840.113549.1.1.11", revoked=0):
+        issuer = _name([[("2.5.4.3", 0x0C, b"Test CA")]])
+        entries = b"".join(
+            _tlv(0x30, _tlv(0x02, bytes([i + 1]))
+                 + _tlv(0x17, b"261201000000Z"))
+            for i in range(revoked))
+        tbs = _tlv(0x30, _tlv(0x02, b"\x01")
+                   + _tlv(0x30, _oid(sig_oid)) + issuer
+                   + _tlv(0x17, b"261229141303Z")
+                   + _tlv(0x17, b"270128141303Z")
+                   + (_tlv(0x30, entries) if revoked else b""))
+        return _tlv(0x30, tbs + _tlv(0x30, _oid(sig_oid))
+                    + _tlv(0x03, b"\x00\xff"))
+
+    def test_crl_classical_signature_vulnerable(self):
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl(revoked=2)), "ca.crl")
+        self.assertEqual(len(assets), 1)
+        asset = assets[0]
+        self.assertEqual(asset["kind"], "certificate-revocation-list")
+        self.assertEqual(asset["issuer"], "CN=Test CA")
+        self.assertEqual(asset["this_update"], "2026-12-29T14:13:03Z")
+        self.assertEqual(asset["next_update"], "2027-01-28T14:13:03Z")
+        self.assertEqual(asset["revoked_certificates"], 2)
+        self.assertTrue(asset["quantum_vulnerable"])
+
+    def test_crl_pqc_signature_not_vulnerable_unknown_stays_unknown(self):
+        assets, _ = inventory_text(_pem(
+            "X509 CRL", self._crl("2.16.840.1.101.3.4.3.18")), "ca.crl")
+        self.assertFalse(assets[0]["quantum_vulnerable"])
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl("1.2.3.4.5")), "ca.crl")
+        self.assertIsNone(assets[0]["quantum_vulnerable"])
+
+    def test_dh_parameters(self):
+        prime = (1 << 2047) | 1
+        der = _tlv(0x30, _tlv(0x02, b"\x00" + prime.to_bytes(256, "big"))
+                   + _tlv(0x02, b"\x02"))
+        assets, _ = inventory_text(_pem("DH PARAMETERS", der), "dh.pem")
+        self.assertEqual(assets[0]["kind"], "dh-parameters")
+        self.assertEqual(assets[0]["prime_bits"], 2048)
+        self.assertTrue(assets[0]["quantum_vulnerable"])
+
+    def test_ec_parameters_named_unknown_and_explicit(self):
+        assets, _ = inventory_text(
+            _pem("EC PARAMETERS", _oid("1.2.840.10045.3.1.7")), "ec.pem")
+        self.assertEqual(assets[0]["algorithm"], "EC P-256")
+        self.assertTrue(assets[0]["quantum_vulnerable"])
+        assets, _ = inventory_text(
+            _pem("EC PARAMETERS", _oid("1.2.3.4.5")), "ec.pem")
+        self.assertIsNone(assets[0]["quantum_vulnerable"])
+        explicit = _tlv(0x30, _tlv(0x02, b"\x01") + _tlv(0x30, b""))
+        assets, _ = inventory_text(
+            _pem("EC PARAMETERS", explicit), "ec.pem")
+        self.assertEqual(assets[0]["algorithm"],
+                         "EC (explicit parameters)")
+        self.assertTrue(assets[0]["quantum_vulnerable"])
+
+    def _pkcs7_signed(self, certs):
+        signed = _tlv(0x30, _tlv(0x02, b"\x01") + _tlv(0x31, b"")
+                      + _tlv(0x30, _oid("1.2.840.113549.1.7.1"))
+                      + _tlv(0xA0, b"".join(certs)) + _tlv(0x31, b""))
+        return _tlv(0x30, _oid("1.2.840.113549.1.7.2")
+                    + _tlv(0xA0, signed))
+
+    def test_pkcs7_embedded_certificates_inventoried(self):
+        cert = _cert(_spki("1.2.840.113549.1.1.1"))
+        assets, _ = inventory_text(
+            _pem("PKCS7", self._pkcs7_signed([cert])), "bundle.p7b")
+        self.assertEqual(len(assets), 2)
+        container, embedded = assets
+        self.assertEqual(container["kind"], "pkcs7")
+        self.assertEqual(container["content_type"], "signedData")
+        self.assertEqual(container["embedded_certificates"], 1)
+        self.assertIsNone(container["quantum_vulnerable"])
+        self.assertEqual(embedded["kind"], "certificate")
+        self.assertEqual(embedded["pem_label"], "PKCS7")
+        self.assertTrue(embedded["quantum_vulnerable"])
+
+    def test_pkcs7_non_signed_data_container_only(self):
+        der = _tlv(0x30, _oid("1.2.840.113549.1.7.3")
+                   + _tlv(0xA0, _tlv(0x30, b"")))
+        assets, _ = inventory_text(_pem("PKCS7", der), "env.p7b")
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["content_type"], "envelopedData")
+
+    def test_malformed_blocks_rejected_and_counted(self):
+        stats = {}
+        text = (_pem("X509 CRL", _tlv(0x30, _tlv(0x02, b"\x01")))
+                + _pem("DH PARAMETERS", _tlv(0x30, _tlv(0x02, b"\x05")))
+                + _pem("EC PARAMETERS", _tlv(0x02, b"\x01"))
+                + _pem("PKCS7", _tlv(0x30, _tlv(0x02, b"\x01"))))
+        assets, _ = inventory_text(text, "bad.pem", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(stats["malformed_pem_blocks"],
+                         {"X509 CRL": 1, "DH PARAMETERS": 1,
+                          "EC PARAMETERS": 1, "PKCS7": 1})
+
+    def test_unhandled_labels_counted_not_dropped(self):
+        stats = {}
+        text = (_pem("SSH2 PUBLIC KEY", b"\x30\x00")
+                + _pem("ANYTHING ELSE", b"\x30\x00")
+                + _pem("ANYTHING ELSE", b"\x30\x00"))
+        assets, _ = inventory_text(text, "x.pem", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(stats["unhandled_pem_labels"],
+                         {"SSH2 PUBLIC KEY": 1, "ANYTHING ELSE": 2})
+
+    def test_summary_counts_new_kinds_and_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "all.pem").write_text(
+                _pem("X509 CRL", self._crl())
+                + _pem("PKCS7", self._pkcs7_signed(
+                    [_cert(_spki("1.2.840.113549.1.1.1"))]))
+                + _pem("MYSTERY LABEL", b"\x30\x00")
+                + _pem("CERTIFICATE", b"\x30\x00"))
+            report = inventory(tmp)
+        summary = report["summary"]
+        self.assertEqual(summary["certificate_revocation_lists"], 1)
+        self.assertEqual(summary["pkcs7_containers"], 1)
+        self.assertEqual(summary["unhandled_pem_labels"],
+                         {"MYSTERY LABEL": 1})
+        self.assertEqual(summary["malformed_pem_blocks"],
+                         {"CERTIFICATE": 1})
+        self.assertGreaterEqual(summary["quantum_vulnerable"], 2)
+
+    def test_cbom_new_kinds_are_other_pkcs7_no_algorithm(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        text = (_pem("X509 CRL", self._crl())
+                + _pem("PKCS7", self._pkcs7_signed(
+                    [_cert(_spki("1.2.840.113549.1.1.1"))])))
+        assets, _ = inventory_text(text, "all.pem")
+        cbom = inventory_to_cbom({"assets": assets},
+                                 timestamp="2026-12-29T00:00:00Z")
+        by_ref = {c["bom-ref"]: c for c in cbom["components"]}
+        crl = [c for r, c in by_ref.items()
+               if r.startswith("crypto/certificate-revocation-list/")]
+        self.assertEqual(len(crl), 1)
+        self.assertEqual(
+            crl[0]["cryptoProperties"]
+            ["relatedCryptoMaterialProperties"]["type"], "other")
+        pkcs7 = [c for r, c in by_ref.items()
+                 if r.startswith("crypto/pkcs7/")]
+        self.assertEqual(len(pkcs7), 1)
+        self.assertNotIn(
+            "algorithmRef",
+            pkcs7[0]["cryptoProperties"]
+            ["relatedCryptoMaterialProperties"])
+        self.assertFalse(any("pkcs-7" in r and "/algorithm/" in r
+                             for r in by_ref))

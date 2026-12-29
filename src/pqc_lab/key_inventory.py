@@ -2961,11 +2961,205 @@ def _certificate_request_asset(der: bytes) -> dict:
     return asset
 
 
+_PKCS7_CONTENT_TYPES = {
+    "1.2.840.113549.1.7.1": "data",
+    "1.2.840.113549.1.7.2": "signedData",
+    "1.2.840.113549.1.7.3": "envelopedData",
+    "1.2.840.113549.1.7.4": "signedAndEnvelopedData",
+    "1.2.840.113549.1.7.5": "digestedData",
+    "1.2.840.113549.1.7.6": "encryptedData",
+}
+
+
+def _crl_asset(der: bytes) -> dict:
+    """X.509 CRL (RFC 5280 CertificateList).
+
+    SEQUENCE { tbsCertList SEQUENCE { version INTEGER optional,
+    signature AlgorithmIdentifier, issuer Name, thisUpdate Time,
+    nextUpdate Time optional, revokedCertificates SEQUENCE OF
+    optional, ... }, signatureAlgorithm, signatureValue }.
+    A CRL carries no subject key: its quantum exposure is the CA
+    signature that authenticates the revocation list, so the
+    signature algorithm decides -- classical True, standardized
+    PQC False, unmapped OID unknown, never guessed. The signature
+    itself is not verified here; no such claim is made.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError("CRL is not one SEQUENCE")
+    parts = _children(content)
+    if len(parts) != 3 or parts[0][0] != 0x30 or parts[1][0] != 0x30 \
+            or parts[2][0] != 0x03:
+        raise ValueError("not a CertificateList")
+    tbs = _children(parts[0][1])
+    idx = 1 if tbs and tbs[0][0] == 0x02 else 0  # version, optional
+    if len(tbs) < idx + 3 or tbs[idx][0] != 0x30 \
+            or tbs[idx + 1][0] != 0x30:
+        raise ValueError("malformed tbsCertList")
+    sig_parts = _children(parts[1][1])
+    if not sig_parts or sig_parts[0][0] != 0x06:
+        raise ValueError("CRL without signature OID")
+    sig_oid = _decode_oid(sig_parts[0][1])
+    sig_name = _SIGNATURE_ALGORITHMS.get(
+        sig_oid, _ALGORITHMS.get(sig_oid, (sig_oid,))[0])
+    asset = {"algorithm": sig_name, "oid": sig_oid,
+             "quantum_vulnerable": _signature_vulnerable(sig_oid),
+             "kind": "certificate-revocation-list",
+             "pem_label": "X509 CRL",
+             "signature_algorithm": sig_name,
+             "signature_oid": sig_oid,
+             "fingerprint_sha256": hashlib.sha256(der).hexdigest()}
+    issuer = _render_name(tbs[idx + 1][1])
+    if issuer:
+        asset["issuer"] = issuer
+    pos = idx + 2
+    if pos < len(tbs) and tbs[pos][0] in (0x17, 0x18):
+        parsed = _parse_time(tbs[pos][0], tbs[pos][1])
+        if parsed:
+            asset["this_update"] = parsed
+        pos += 1
+        if pos < len(tbs) and tbs[pos][0] in (0x17, 0x18):
+            parsed = _parse_time(tbs[pos][0], tbs[pos][1])
+            if parsed:
+                asset["next_update"] = parsed
+            pos += 1
+    revoked = 0
+    if pos < len(tbs) and tbs[pos][0] == 0x30:
+        revoked = len(_children(tbs[pos][1]))
+    asset["revoked_certificates"] = revoked
+    return asset
+
+
+def _dh_parameters_asset(der: bytes) -> dict:
+    """PKCS#3 ``DH PARAMETERS``: SEQUENCE { p, g, privateValueLength? }.
+
+    Finite-field DH parameters are classical key agreement by
+    construction; the label plus two positive INTEGERs is the
+    evidence. Exactly p and g (plus optional length), or rejected.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError("DH parameters are not one SEQUENCE")
+    parts = _children(content)
+    if len(parts) not in (2, 3) \
+            or any(t != 0x02 for t, _c in parts):
+        raise ValueError("DH parameters need p, g INTEGERs")
+    prime = int.from_bytes(parts[0][1], "big", signed=True)
+    generator = int.from_bytes(parts[1][1], "big", signed=True)
+    if prime <= 2 or generator <= 1:
+        raise ValueError("DH prime/generator out of range")
+    return {"algorithm": "DH", "oid": "1.2.840.113549.1.3.1",
+            "quantum_vulnerable": True, "kind": "dh-parameters",
+            "pem_label": "DH PARAMETERS",
+            "prime_bits": prime.bit_length(),
+            "key_bits": prime.bit_length()}
+
+
+def _ec_parameters_asset(der: bytes) -> dict:
+    """SEC 1 ``EC PARAMETERS``: named-curve OID or explicit SEQUENCE.
+
+    A named curve in ``_CURVES`` is classical EC; an unmapped OID
+    stays unknown (never guessed -- it is not assumed classical
+    just for sitting in an EC PARAMETERS block). An explicit
+    parameter SEQUENCE is classical EC by construction, curve
+    unnamed.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if end != len(der):
+        raise ValueError("EC parameters are not one value")
+    if tag == 0x06:
+        curve_oid = _decode_oid(content)
+        curve = _CURVES.get(curve_oid)
+        if curve is None:
+            return {"algorithm": f"unknown ({curve_oid})",
+                    "oid": curve_oid, "quantum_vulnerable": None,
+                    "kind": "ec-parameters",
+                    "pem_label": "EC PARAMETERS",
+                    "curve_oid": curve_oid}
+        return {"algorithm": f"EC {curve}",
+                "oid": "1.2.840.10045.2.1",
+                "quantum_vulnerable": True, "kind": "ec-parameters",
+                "pem_label": "EC PARAMETERS", "curve": curve,
+                "curve_oid": curve_oid}
+    if tag == 0x30:
+        parts = _children(content)
+        if not parts or parts[0][0] != 0x02:
+            raise ValueError("explicit EC parameters malformed")
+        return {"algorithm": "EC (explicit parameters)",
+                "oid": "1.2.840.10045.2.1",
+                "quantum_vulnerable": True, "kind": "ec-parameters",
+                "pem_label": "EC PARAMETERS"}
+    raise ValueError("EC parameters are neither OID nor SEQUENCE")
+
+
+def _pkcs7_assets(der: bytes) -> list[dict]:
+    """PKCS#7/CMS ``PKCS7`` ContentInfo (RFC 5652).
+
+    The container is inventoried as its own asset (content type
+    named, vulnerability unknown -- a container is not an
+    algorithm) and, for signedData, every embedded certificate is
+    inventoried as a certificate asset too, so a bundle-only tree
+    no longer reads clean. Embedded CRLs ([1]) are counted, not
+    parsed; signerInfos are not evaluated.
+    """
+    tag, content, end = _read_tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError("PKCS7 is not one SEQUENCE")
+    parts = _children(content)
+    if not parts or parts[0][0] != 0x06:
+        raise ValueError("PKCS7 without content-type OID")
+    content_oid = _decode_oid(parts[0][1])
+    content_type = _PKCS7_CONTENT_TYPES.get(content_oid, content_oid)
+    container = {"algorithm": f"PKCS#7 {content_type}",
+                 "oid": content_oid, "quantum_vulnerable": None,
+                 "kind": "pkcs7", "pem_label": "PKCS7",
+                 "content_type": content_type,
+                 "fingerprint_sha256": hashlib.sha256(der).hexdigest()}
+    assets = [container]
+    if content_type != "signedData" or len(parts) < 2 \
+            or parts[1][0] != 0xA0:
+        return assets
+    inner_tag, inner, inner_end = _read_tlv(parts[1][1], 0)
+    if inner_tag != 0x30 or inner_end != len(parts[1][1]):
+        raise ValueError("signedData is not one SEQUENCE")
+    signed = _child_spans(inner)
+    embedded = 0
+    for child_tag, child_content, _raw in signed:
+        if child_tag == 0xA0:  # certificates [0] IMPLICIT SET OF
+            for cert_tag, _c, cert_raw in _child_spans(child_content):
+                if cert_tag != 0x30:
+                    continue  # attribute cert [2] etc.: not X.509
+                try:
+                    cert = _certificate_asset(cert_raw)
+                except ValueError:
+                    continue  # malformed embedded cert: never guessed
+                cert["pem_label"] = "PKCS7"
+                assets.append(cert)
+                embedded += 1
+        elif child_tag == 0xA1:  # crls [1] IMPLICIT SET OF
+            container["embedded_crls"] = len(_children(child_content))
+    container["embedded_certificates"] = embedded
+    return assets
+
+
 def inventory_text(text: str, source: str, now=None,
-                   expiring_within_days: int = 30) -> tuple[list[dict], int]:
-    """Assets in one file's text; returns (assets, private_blocks_skipped)."""
+                   expiring_within_days: int = 30,
+                   stats: dict | None = None) -> tuple[list[dict], int]:
+    """Assets in one file's text; returns (assets, private_blocks_skipped).
+
+    PEM blocks whose label has no parser, and handled-label blocks
+    that fail to parse, are counted by label into ``stats`` (keys
+    ``unhandled_pem_labels`` / ``malformed_pem_blocks``) when given,
+    so absence is never mistaken for a clean tree.
+    """
     assets: list[dict] = []
     private_skipped = 0
+
+    def count(bucket: str, label: str) -> None:
+        if stats is not None:
+            counts = stats.setdefault(bucket, {})
+            counts[label] = counts.get(label, 0) + 1
+
     for match in _PEM_RE.finditer(text):
         label, body = match.group(1).strip(), match.group(2)
         if "PRIVATE KEY" in label:
@@ -2974,32 +3168,48 @@ def inventory_text(text: str, source: str, now=None,
         if label not in ("CERTIFICATE", "PUBLIC KEY",
                          "TRUSTED CERTIFICATE", "RSA PUBLIC KEY",
                          "CERTIFICATE REQUEST",
-                         "NEW CERTIFICATE REQUEST"):
+                         "NEW CERTIFICATE REQUEST", "X509 CRL",
+                         "DH PARAMETERS", "EC PARAMETERS", "PKCS7"):
+            count("unhandled_pem_labels", label)
             continue
         try:
             der = base64.b64decode(re.sub(r"\s+", "", body), validate=True)
             if label == "CERTIFICATE":
-                asset = _certificate_asset(der)
+                found = [_certificate_asset(der)]
             elif label == "TRUSTED CERTIFICATE":
-                asset = _trusted_certificate_asset(der)
+                found = [_trusted_certificate_asset(der)]
             elif label == "RSA PUBLIC KEY":
-                asset = _rsa_public_key_asset(der)
+                found = [_rsa_public_key_asset(der)]
             elif label in ("CERTIFICATE REQUEST",
                            "NEW CERTIFICATE REQUEST"):
                 asset = _certificate_request_asset(der)
                 asset["pem_label"] = label
+                found = [asset]
+            elif label == "X509 CRL":
+                found = [_crl_asset(der)]
+            elif label == "DH PARAMETERS":
+                found = [_dh_parameters_asset(der)]
+            elif label == "EC PARAMETERS":
+                found = [_ec_parameters_asset(der)]
+            elif label == "PKCS7":
+                found = _pkcs7_assets(der)
             else:
                 tag, content, _ = _read_tlv(der, 0)
                 if tag != 0x30:
-                    continue
+                    raise ValueError("public key is not a SEQUENCE")
                 asset = _algorithm_of(content)
                 asset["kind"] = "public-key"
+                found = [asset]
         except (ValueError, binascii.Error, IndexError):
-            continue  # malformed block: not an asset, never guessed
-        if now is not None and asset.get("kind") == "certificate":
-            evaluate_validity(asset, now, expiring_within_days)
-        asset["file"] = source
-        assets.append(asset)
+            # Malformed block: not an asset, never guessed -- but
+            # counted, so it cannot pass for a clean tree either.
+            count("malformed_pem_blocks", label)
+            continue
+        for asset in found:
+            if now is not None and asset.get("kind") == "certificate":
+                evaluate_validity(asset, now, expiring_within_days)
+            asset["file"] = source
+            assets.append(asset)
     for line in text.splitlines():
         parsed = _parse_ssh_line(line)
         if parsed is None:
@@ -3054,6 +3264,7 @@ def inventory(root: str | Path, now=None,
     assets: list[dict] = []
     texts: dict[str, str] = {}
     private_skipped = 0
+    pem_stats: dict = {}
     files_scanned = 0
     for path in paths:
         try:
@@ -3084,7 +3295,7 @@ def inventory(root: str | Path, now=None,
         texts[source] = text
         found, skipped = inventory_text(
             text, source, now=moment,
-            expiring_within_days=expiring_within_days)
+            expiring_within_days=expiring_within_days, stats=pem_stats)
         assets.extend(found)
         sshd_cfg = parse_sshd_config(text, source)
         if sshd_cfg is not None:
@@ -3247,7 +3458,22 @@ def inventory(root: str | Path, now=None,
                         if a.get("pem_label") == "RSA PUBLIC KEY"),
                     "certificate_requests": sum(
                         1 for a in assets
-                        if a.get("kind") == "certificate-request")},
+                        if a.get("kind") == "certificate-request"),
+                    "certificate_revocation_lists": sum(
+                        1 for a in assets
+                        if a.get("kind") == "certificate-revocation-list"),
+                    "dh_parameters": sum(
+                        1 for a in assets
+                        if a.get("kind") == "dh-parameters"),
+                    "ec_parameters": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ec-parameters"),
+                    "pkcs7_containers": sum(
+                        1 for a in assets if a.get("kind") == "pkcs7"),
+                    "unhandled_pem_labels":
+                        pem_stats.get("unhandled_pem_labels", {}),
+                    "malformed_pem_blocks":
+                        pem_stats.get("malformed_pem_blocks", {})},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -3289,7 +3515,17 @@ def inventory(root: str | Path, now=None,
                   "(PKCS#10, subject key or classical proof-of-"
                   "possession signature counts vulnerable, CSR "
                   "signature not verified here) blocks are "
-                  "inventoried too. "
+                  "inventoried too, as are X509 CRL blocks "
+                  "(signature algorithm decides, CRL signature not "
+                  "verified here), DH/EC PARAMETERS blocks (unmapped "
+                  "EC curve OID stays unknown) and PKCS7 containers "
+                  "(embedded signedData certificates inventoried as "
+                  "certificates, embedded CRLs counted not parsed, "
+                  "signerInfos not evaluated). PEM labels without a "
+                  "parser and malformed handled-label blocks are "
+                  "counted by label in the summary "
+                  "(unhandled_pem_labels / malformed_pem_blocks), "
+                  "never silently dropped. "
                   "Private-key blocks are counted, never parsed.",
     }
 
