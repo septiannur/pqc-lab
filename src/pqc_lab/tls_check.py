@@ -25,15 +25,24 @@ selected/requested, 1 = classical, pre-standard Kyber draft hybrid
 (DNS/connect/alert/parse). Pre-standard draft hybrids are reported via
 ``pre_standard_hybrid``/``group_status`` and never counted as the
 standardized verdict.
+
+Networks that only allow egress through an HTTP proxy are supported:
+when ``https_proxy``/``HTTPS_PROXY`` is set (and the host is not in
+``no_proxy``/``NO_PROXY``) the probe tunnels through an HTTP CONNECT
+proxy, like curl. Proxy credentials from the environment are used for
+the CONNECT request only and are never printed or included in results.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import os
 import secrets
 import socket
 import struct
 import sys
+from urllib.parse import unquote, urlsplit
 
 from .hybrid import x25519_keypair
 
@@ -60,10 +69,13 @@ HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED}
 PRE_STANDARD_HYBRID_GROUPS = {0x6399, 0x639A}
 OFFERED_GROUPS = [0x11EC, 0x001D, 0x0017, 0x0018]
 
-# RFC 8446 section 4.1.3: HelloRetryRequest is a ServerHello with this
-# fixed random value.
+# RFC 8446 section 4.1.3: HelloRetryRequest is a ServerHello whose
+# random is the fixed value SHA-256("HelloRetryRequest"). Iteration 37
+# live validation caught a one-byte typo here (0x4A for 0x7A) that the
+# synthetic tests could not see because they built records from this
+# same constant; the regression test now derives it independently.
 HRR_RANDOM = bytes.fromhex(
-    "CF21AD74E59A6111BE1D8C021E65B891C2A211164ABB8C5E079E09E2C8A8339C")
+    "CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
 
 
 def _ext(ext_type: int, body: bytes) -> bytes:
@@ -178,25 +190,128 @@ def parse_server_record(record: bytes) -> dict:
     return result
 
 
-def probe(hostname: str, port: int = 443, timeout: float = 10.0) -> dict:
-    """Offer hybrid-first to hostname:port; report the selected group."""
-    with socket.create_connection((hostname, port), timeout=timeout) as sock:
+def _no_proxy_match(hostname: str, no_proxy: str) -> bool:
+    """curl-style NO_PROXY match: ``*``, exact host, or domain suffix."""
+    host = hostname.lower().rstrip(".")
+    for entry in no_proxy.split(","):
+        entry = entry.strip().lower().rstrip(".")
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        entry = entry.lstrip(".")
+        # strip an optional :port from the entry
+        if ":" in entry and not entry.startswith("["):
+            entry = entry.rsplit(":", 1)[0]
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
+def proxy_from_env(hostname: str, environ=None) -> dict | None:
+    """HTTP CONNECT proxy for hostname from the environment, or None.
+
+    Reads https_proxy/HTTPS_PROXY and no_proxy/NO_PROXY. The returned
+    dict may carry credentials; callers must never print or log it.
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get("https_proxy") or env.get("HTTPS_PROXY")
+    if not raw:
+        return None
+    no_proxy = env.get("no_proxy") or env.get("NO_PROXY") or ""
+    if _no_proxy_match(hostname, no_proxy):
+        return None
+    parts = urlsplit(raw if "://" in raw else "http://" + raw)
+    if parts.scheme != "http" or not parts.hostname:
+        raise ValueError(
+            f"unsupported proxy scheme {parts.scheme!r}: only http:// "
+            "CONNECT proxies are supported")
+    return {
+        "host": parts.hostname,
+        "port": parts.port or 8080,
+        "username": unquote(parts.username) if parts.username else None,
+        "password": unquote(parts.password) if parts.password else None,
+    }
+
+
+def connect_via_proxy(proxy: dict, hostname: str, port: int,
+                      timeout: float = 10.0):
+    """Open a CONNECT tunnel; return (socket, leftover_bytes).
+
+    Leftover bytes are anything the proxy sent after the response
+    headers in the same read; they belong to the tunneled stream and
+    must be consumed before further recv() data. Error messages carry
+    the proxy status only, never credentials.
+    """
+    sock = socket.create_connection((proxy["host"], proxy["port"]),
+                                    timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        authority = f"{hostname}:{port}"
+        lines = [f"CONNECT {authority} HTTP/1.1",
+                 f"Host: {authority}",
+                 "Proxy-Connection: Keep-Alive"]
+        if proxy.get("username") is not None:
+            token = base64.b64encode(
+                f"{proxy['username']}:{proxy.get('password') or ''}"
+                .encode()).decode()
+            lines.append(f"Proxy-Authorization: Basic {token}")
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            if len(buf) > 65536:
+                raise ConnectionError("proxy response headers too large")
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("proxy closed during CONNECT")
+            buf += chunk
+        head, leftover = buf.split(b"\r\n\r\n", 1)
+        status_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+        fields = status_line.split(" ", 2)
+        status = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() \
+            else None
+        if status != 200:
+            raise ConnectionError(
+                f"proxy CONNECT failed with status {status}")
+        return sock, leftover
+    except BaseException:
+        sock.close()
+        raise
+
+
+def probe(hostname: str, port: int = 443, timeout: float = 10.0,
+          use_proxy: bool = True) -> dict:
+    """Offer hybrid-first to hostname:port; report the selected group.
+
+    With use_proxy (default), an https_proxy from the environment is
+    honored via HTTP CONNECT unless NO_PROXY matches the host.
+    """
+    proxy = proxy_from_env(hostname) if use_proxy else None
+    if proxy is not None:
+        sock, buffered = connect_via_proxy(proxy, hostname, port, timeout)
+    else:
+        sock = socket.create_connection((hostname, port), timeout=timeout)
+        buffered = b""
+    with sock:
         sock.settimeout(timeout)
         sock.sendall(build_client_hello(hostname))
-        header = b""
-        while len(header) < 5:
-            chunk = sock.recv(5 - len(header))
-            if not chunk:
-                raise ConnectionError("server closed without a record")
-            header += chunk
+
+        def read_exactly(count: int, what: str) -> bytes:
+            nonlocal buffered
+            while len(buffered) < count:
+                chunk = sock.recv(count - len(buffered))
+                if not chunk:
+                    raise ConnectionError(f"server closed {what}")
+                buffered += chunk
+            out, buffered = buffered[:count], buffered[count:]
+            return out
+
+        header = read_exactly(5, "without a record")
         length = struct.unpack(">H", header[3:5])[0]
-        payload = b""
-        while len(payload) < length:
-            chunk = sock.recv(length - len(payload))
-            if not chunk:
-                raise ConnectionError("server closed mid-record")
-            payload += chunk
+        payload = read_exactly(length, "mid-record")
     result = parse_server_record(header + payload)
+    result["transport"] = ("http-connect-proxy" if proxy is not None
+                           else "direct")
     result.update({
         "host": hostname,
         "port": port,
@@ -206,7 +321,13 @@ def probe(hostname: str, port: int = 443, timeout: float = 10.0) -> dict:
         "note": "Probe reads one server record and closes; it proves what "
                 "the server selects when hybrid is offered first, not what "
                 "a given browser negotiated. Certificate signatures are "
-                "not assessed.",
+                "not assessed."
+                + (" Via a CONNECT proxy this measures whoever terminates "
+                   "TLS at the far end of the tunnel: an intercepting "
+                   "(TLS-terminating) proxy is measured instead of the "
+                   "origin server, so confirm the peer certificate "
+                   "before claiming an origin result."
+                   if proxy is not None else ""),
     })
     return result
 
@@ -218,9 +339,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("host")
     parser.add_argument("port", nargs="?", type=int, default=443)
     parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--no-proxy", action="store_true",
+                        help="ignore https_proxy and connect directly")
     args = parser.parse_args(argv)
     try:
-        result = probe(args.host, args.port, args.timeout)
+        result = probe(args.host, args.port, args.timeout,
+                       use_proxy=not args.no_proxy)
     except (OSError, ValueError) as exc:
         print(json.dumps({"host": args.host, "port": args.port,
                           "outcome": "error", "error": str(exc)}, indent=2))

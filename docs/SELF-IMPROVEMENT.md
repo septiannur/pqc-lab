@@ -8,7 +8,7 @@ improves measurably instead of accumulating untested claims.
 
 ## Cadence (actual, since 2026-12-27)
 
-- **Iteration runs every 6 hours** (Muse utama, sole maintainer):
+- **Iteration runs every 3 hours** (Muse utama, sole maintainer):
   pick one hypothesis from the backlog, implement
   the smallest testable change, run tests/benchmarks, log the result,
   land via branch + PR.
@@ -71,7 +71,11 @@ Every iteration records, before implementation:
    VM egress blocks direct TLS).
 9. Live hybrid TLS validation from a contributor network (run
    `pqc_lab.tls_check` against a known X25519MLKEM768 endpoint, commit the
-   JSON). Metric: exit 0 with `group: X25519MLKEM768`.
+   JSON). Metric: exit 0 with `group: X25519MLKEM768`. (Iteration 39
+   2026-12-29: CONNECT proxy support added, but the maintainer VM egress
+   proxy terminates TLS itself — answers even for nonexistent hosts — so
+   its hybrid HelloRetryRequests measure the proxy, not origins; #9
+   remains open for a direct/non-intercepting network.)
 10. Scanner: contributor-labeled corpus snippets from real codebases
     (strengthen iteration 7's self-authored regression gate toward a
     field-accuracy estimate).
@@ -283,3 +287,10 @@ Every iteration records, before implementation:
     conditional, AuthorizedPrincipalsCommand recorded never
     executed, unresolved paths reported never guessed, suite
     116/116).
+42. TLS terminator verification for proxied probes: complete the
+    handshake (stdlib ssl) after the group probe and check the peer
+    certificate chain/SAN against the requested host, so an
+    intercepting proxy is detected in-band instead of by the
+    nonexistent-host falsification iteration 39 needed; metric:
+    minted-cert proxy flagged, real origin cert passes, group verdict
+    unchanged.
