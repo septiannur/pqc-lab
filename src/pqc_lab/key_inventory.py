@@ -1559,6 +1559,215 @@ def match_trust_lines(assets: list[dict], now=None) -> list[dict]:
     return assets
 
 
+# --- sshd_config trust-store inventory (backlog #41) --------------------
+_SSHD_TRUST_DIRECTIVES = {
+    "trustedusercakeys": "trusted_user_ca_keys",
+    "authorizedprincipalsfile": "authorized_principals_file",
+    "authorizedprincipalscommand": "authorized_principals_command",
+    "revokedkeys": "revoked_keys",
+    "include": "include",
+}
+
+def _is_sshd_config_name(source: str) -> bool:
+    name = source.rsplit("/", 1)[-1]
+    return name == "sshd_config" or (
+        "sshd_config.d/" in source and name.endswith(".conf"))
+
+def parse_sshd_config(text: str, source: str) -> dict | None:
+    """Trust-store directives in one sshd_config; None if not named so.
+
+    Global directives only count as trust configuration. Directives
+    inside a Match block are recorded as conditional and never treated
+    as global trust. AuthorizedPrincipalsCommand is recorded, never
+    executed. Paths are not resolved here.
+    """
+    if not _is_sshd_config_name(source):
+        return None
+    asset = {"kind": "sshd-config",
+             "algorithm": "sshd_config trust store",
+             "quantum_vulnerable": None, "file": source,
+             "trusted_user_ca_keys": [], "authorized_principals_file": [],
+             "authorized_principals_command": [], "revoked_keys": [],
+             "include": [], "match_conditional_directives": []}
+    in_match = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"([A-Za-z][A-Za-z0-9]*)\s*(?:=\s*|\s+)(.+)$", line)
+        if not m:
+            continue
+        keyword, value = m.group(1).lower(), m.group(2).strip()
+        if keyword == "match":
+            in_match = value.lower() != "all"
+            continue
+        field = _SSHD_TRUST_DIRECTIVES.get(keyword)
+        if field is None:
+            continue
+        if in_match:
+            asset["match_conditional_directives"].append(
+                {"directive": keyword, "value": value})
+        else:
+            # sshd takes the first obtained value for most keywords;
+            # keep every occurrence so duplicates stay visible.
+            asset[field].append(value)
+    return asset
+
+def _resolve_in_tree(value: str, config_source: str,
+                     texts: dict[str, str]) -> dict:
+    """Resolve a config path against files present in the tree.
+
+    Exact/relative in-tree paths resolve plainly. An absolute system
+    path resolves only when exactly one in-tree file shares its
+    basename, and is labelled as such -- never silently assumed to
+    be the same file. %u/%h token paths match in-tree files by
+    pattern. Anything else is unresolved, never guessed.
+    """
+    if "%" in value:
+        pattern = re.escape(value.replace("%%", "\x00"))
+        pattern = pattern.replace("%u", r"(?P<user>[^/]+)")
+        pattern = pattern.replace("%h", r"[^/]+").replace("\x00", "%")
+        rx = re.compile("^" + pattern + "$")
+        hits = []
+        for src in sorted(texts):
+            for cand in (src, "/" + src):
+                m = rx.match(cand)
+                if m:
+                    hits.append({"file": src,
+                                 "user": m.groupdict().get("user")})
+                    break
+        return {"value": value, "resolution": "token_pattern",
+                "files": hits}
+    candidates = [value.lstrip("/")]
+    config_dir = config_source.rsplit("/", 1)[0] if "/" in config_source else ""
+    if config_dir and not value.startswith("/"):
+        candidates.append(f"{config_dir}/{value}")
+    for cand in candidates:
+        if cand in texts:
+            return {"value": value, "resolution": "in_tree",
+                    "files": [{"file": cand}]}
+    base = value.rsplit("/", 1)[-1]
+    hits = [src for src in texts if src.rsplit("/", 1)[-1] == base]
+    if len(hits) == 1:
+        return {"value": value, "resolution": "in_tree_by_basename",
+                "files": [{"file": hits[0]}]}
+    return {"value": value, "resolution": "unresolved", "files": []}
+
+def match_sshd_config(assets: list[dict],
+                      texts: dict[str, str]) -> list[dict]:
+    """Link user certificates to sshd_config TrustedUserCAKeys trust.
+
+    Annotates sshd-config assets with resolved references and each
+    user ssh-certificate with ``sshd_trust_status``. Rules that differ
+    from authorized_keys cert-authority lines: a zero-length
+    principals field is NOT permitted via TrustedUserCAKeys, and an
+    AuthorizedPrincipalsFile restricts accepted principals to its
+    list. AuthorizedPrincipalsCommand is never executed, so trust
+    depending on it is conditional. Only config/files in this tree
+    are considered; absence proves nothing about a live sshd.
+    """
+    configs = [a for a in assets if a.get("kind") == "sshd-config"]
+    plain_by_file: dict[str, list[dict]] = {}
+    for a in assets:
+        if a.get("kind") == "ssh-public-key":
+            plain_by_file.setdefault(a.get("file", ""), []).append(a)
+    ca_fingerprints: set[str] = set()
+    principals_allowed: set[str] | None = None
+    principals_by_user: dict[str, set[str]] = {}
+    has_principals_command = False
+    revoked_plain_fingerprints: set[str] = set()
+    for cfg in configs:
+        refs = {}
+        for field in ("trusted_user_ca_keys",
+                      "authorized_principals_file", "revoked_keys",
+                      "include"):
+            refs[field] = [_resolve_in_tree(v, cfg["file"], texts)
+                           for v in cfg.get(field, [])]
+        cfg["resolved_references"] = refs
+        if cfg.get("authorized_principals_command"):
+            has_principals_command = True
+        for ref in refs["trusted_user_ca_keys"]:
+            fps = []
+            for hit in ref["files"]:
+                for key in plain_by_file.get(hit["file"], []):
+                    fps.append(key["fingerprint_sha256"])
+            ref["ca_fingerprints_sha256"] = sorted(set(fps))
+            ca_fingerprints.update(fps)
+        for ref in refs["authorized_principals_file"]:
+            for hit in ref["files"]:
+                listed = {ln.strip() for ln in
+                          texts.get(hit["file"], "").splitlines()
+                          if ln.strip() and not ln.strip().startswith("#")}
+                hit["principals"] = sorted(listed)
+                if hit.get("user"):
+                    principals_by_user.setdefault(
+                        hit["user"], set()).update(listed)
+                else:
+                    if principals_allowed is None:
+                        principals_allowed = set()
+                    principals_allowed.update(listed)
+        for ref in refs["revoked_keys"]:
+            fps = []
+            for hit in ref["files"]:
+                for key in plain_by_file.get(hit["file"], []):
+                    fps.append(key["fingerprint_sha256"])
+            ref["revoked_key_fingerprints_sha256"] = sorted(set(fps))
+            revoked_plain_fingerprints.update(fps)
+    for cert in (a for a in assets if a.get("kind") == "ssh-certificate"):
+        if cert.get("cert_type") != "user":
+            continue
+        blockers = list(cert.get("trust_blockers", []))
+        if cert.get("subject_key_fingerprint_sha256") \
+                in revoked_plain_fingerprints:
+            blockers.append("revoked_keys_plain_key")
+        ca_match = cert.get("ca_fingerprint_sha256") in ca_fingerprints
+        accepted: list[str] = []
+        conditions: list[str] = []
+        if ca_match:
+            if cert.get("principals_any"):
+                blockers.append(
+                    "empty_principals_not_permitted_via_"
+                    "trusted_user_ca_keys")
+            else:
+                allowed = principals_allowed
+                if principals_by_user:
+                    per_user = set()
+                    for user, listed in principals_by_user.items():
+                        if user in cert.get("principals", []):
+                            per_user.update(listed)
+                    allowed = per_user if allowed is None \
+                        else allowed | per_user
+                if allowed is None:
+                    accepted = list(cert.get("principals", []))
+                else:
+                    accepted = [p for p in cert.get("principals", [])
+                                if p in allowed]
+                if has_principals_command:
+                    conditions.append(
+                        "authorized_principals_command_not_executed")
+        if accepted:
+            cert["sshd_trusted_principals"] = accepted
+        if conditions:
+            cert["sshd_trust_conditions"] = conditions
+        extra = sorted(set(blockers) - set(cert.get("trust_blockers", [])))
+        if extra:
+            cert["sshd_trust_blockers"] = extra
+        if ca_match and accepted and blockers:
+            status = "trusted_but_blocked"
+        elif ca_match and accepted and conditions:
+            status = "trusted_conditional_on_principals_command"
+        elif ca_match and accepted:
+            status = "trusted_via_sshd_config"
+        elif ca_match:
+            status = "ca_present_not_accepting"
+        elif configs:
+            status = "no_sshd_config_ca_in_tree"
+        else:
+            status = "no_sshd_config_in_tree"
+        cert["sshd_trust_status"] = status
+    return assets
+
+
 # --- OpenSSH key revocation lists (PROTOCOL.krl) ------------------------
 _KRL_MAGIC = b"SSHKRL\n\x00"
 # Bitmap expansion cap: a crafted bitmap must not make the inventory
@@ -2709,6 +2918,7 @@ def inventory(root: str | Path, now=None,
         p for p in root.rglob("*")
         if p.is_file() and not any(part in _SKIP_DIRS for part in p.parts))
     assets: list[dict] = []
+    texts: dict[str, str] = {}
     private_skipped = 0
     files_scanned = 0
     for path in paths:
@@ -2736,14 +2946,20 @@ def inventory(root: str | Path, now=None,
                 assets.append(asset)
             continue
         files_scanned += 1
+        text = raw.decode("utf-8", "ignore")
+        texts[source] = text
         found, skipped = inventory_text(
-            raw.decode("utf-8", "ignore"), source, now=moment,
+            text, source, now=moment,
             expiring_within_days=expiring_within_days)
         assets.extend(found)
+        sshd_cfg = parse_sshd_config(text, source)
+        if sshd_cfg is not None:
+            assets.append(sshd_cfg)
         private_skipped += skipped
     link_chains(assets)
     check_revocation(assets)
     match_trust_lines(assets, now=moment)
+    match_sshd_config(assets, texts)
     # Strip internal bitmap integers from the serialized report;
     # matching above already used them exactly.
     assets = [_public_krl(a) if a.get("kind") == "ssh-krl" else a
@@ -2877,7 +3093,18 @@ def inventory(root: str | Path, now=None,
                         == "ca_present_not_accepting"),
                     "ssh_certificates_no_ca_line_in_tree": sum(
                         1 for a in assets
-                        if a.get("trust_status") == "no_ca_line_in_tree")},
+                        if a.get("trust_status") == "no_ca_line_in_tree"),
+                    "sshd_configs": sum(
+                        1 for a in assets
+                        if a.get("kind") == "sshd-config"),
+                    "ssh_certificates_trusted_via_sshd_config": sum(
+                        1 for a in assets
+                        if a.get("sshd_trust_status")
+                        == "trusted_via_sshd_config"),
+                    "ssh_certificates_sshd_trusted_but_blocked": sum(
+                        1 for a in assets
+                        if a.get("sshd_trust_status")
+                        == "trusted_but_blocked")},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -2903,8 +3130,13 @@ def inventory(root: str | Path, now=None,
                   "signature section is flagged, never verified. "
                   "SSH certificates are matched to cert-authority "
                   "trust lines in this tree only (trust_status); "
-                  "no_ca_line_in_tree says nothing about "
-                  "TrustedUserCAKeys or system known_hosts, and a "
+                  "no_ca_line_in_tree says nothing about system "
+                  "known_hosts; sshd_config trust-store references "
+                  "in this tree are inventoried separately "
+                  "(sshd_trust_status, unresolved paths reported, "
+                  "AuthorizedPrincipalsCommand never executed, "
+                  "empty-principals certificates not permitted via "
+                  "TrustedUserCAKeys), and a "
                   "zero-length principals field is valid for any "
                   "principal of the certificate type. "
                   "Private-key blocks are counted, never parsed.",

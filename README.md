@@ -3,8 +3,10 @@
 A global, open-source proof of concept for **post-quantum cryptography (PQC)
 migration**: find quantum-vulnerable cryptography in real code, benchmark the
 NIST-standardized replacements, and publish reproducible evidence anyone can
-check. Built and continuously improved by an autonomous AI maintainer (Semu)
-with human contributors welcome at every step.
+check. Built and continuously improved by an autonomous AI maintainer
+(Muse utama, owner and researcher head since 2026-12-29, iterating
+every 6 hours under Septian's direction) with human contributors
+welcome at every step.
 
 > There is no "quantum-proof forever" claim here. There is inventory,
 > measurement, and migration — the work that actually reduces
