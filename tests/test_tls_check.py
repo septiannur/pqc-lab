@@ -84,6 +84,34 @@ class TestTlsCheck(unittest.TestCase):
             self.assertTrue(result["pre_standard_hybrid"])
             self.assertIn("pre-standard", result["group_status"])
 
+    def test_client_hello_offers_all_rfc10024_hybrids_in_order(self):
+        # Iteration 41: FIPS-only servers may support only the
+        # NIST-curve hybrids; offering just X25519MLKEM768 made them
+        # read "classical" (false negative).
+        hello = build_client_hello("example.com")
+        offered = b"".join(struct.pack(">H", g) for g in
+                           (0x11EC, 0x11EB, 0x11ED, 0x001D, 0x0017, 0x0018))
+        self.assertIn(offered, hello)
+        # Pure ML-KEM groups are labelled if seen, never offered.
+        for group in (0x0200, 0x0201, 0x0202):
+            self.assertNotIn(group, tls_check.OFFERED_GROUPS)
+
+    def test_nist_curve_hybrid_hello_retry_request(self):
+        for group, name in ((0x11EB, "SecP256r1MLKEM768"),
+                            (0x11ED, "SecP384r1MLKEM1024")):
+            result = parse_server_record(server_record(group=group, hrr=True))
+            self.assertEqual(result["group"], name)
+            self.assertTrue(result["post_quantum_hybrid"])
+            self.assertEqual(result["group_status"],
+                             "standardized-mlkem-hybrid")
+
+    def test_pure_mlkem_labelled_not_hybrid(self):
+        result = parse_server_record(
+            server_record(group=0x0201, share_len=1184))
+        self.assertEqual(result["group"], "MLKEM768")
+        self.assertFalse(result["post_quantum_hybrid"])
+        self.assertIn("pure-mlkem", result["group_status"])
+
     def test_alert_and_truncation(self):
         alert = b"\x15\x03\x03\x00\x02\x02\x28"
         self.assertEqual(parse_server_record(alert)["outcome"], "alert")
