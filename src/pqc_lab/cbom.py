@@ -68,8 +68,11 @@ _PQC_LEVELS: dict[str, int] = {
 def _asset_primitive(algorithm: str) -> str:
     if algorithm.startswith("ML-KEM"):
         return "kem"
-    if algorithm.startswith(("ML-DSA", "SLH-DSA", "XMSS", "Ed25519",
+    if algorithm.startswith(("ML-DSA", "SLH-DSA", "HashSLH-DSA",
+                             "MLDSA", "XMSS", "Ed25519",
                              "Ed448", "ECDSA", "DSA")):
+        # "MLDSA..." is a composite ML-DSA label (RFC 10073);
+        # "HashSLH-DSA..." is RFC 9909. Both are signatures.
         return "signature"
     if algorithm in ("RSA",):
         return "pke"
@@ -88,10 +91,18 @@ def _asset_level(algorithm: str, vulnerable) -> int | None:
         return 0
     if algorithm in _PQC_LEVELS:
         return _PQC_LEVELS[algorithm]
-    if algorithm.startswith("SLH-DSA"):
-        for bits, level in (("128", 1), ("192", 3), ("256", 5)):
-            if f"-{bits}" in algorithm:
-                return level
+    if algorithm.startswith(("SLH-DSA", "HashSLH-DSA")):
+        # HashSLH-DSA parameter sets carry the same NIST categories
+        # as pure SLH-DSA (128->1, 192->3, 256->5). Match the
+        # parameter-set token (-128s/-192f/...) explicitly so the
+        # pre-hash suffix (-with-SHA256) cannot be mistaken for it.
+        match = re.search(r"-(128|192|256)[sf](?:-|$)", algorithm)
+        if match:
+            return {"128": 1, "192": 3, "256": 5}[match.group(1)]
+    # Composite ML-DSA ("MLDSA44-... (composite)"): deliberately no
+    # level claim. The ML-DSA component's category is not stated as
+    # the composite's NIST category here, and inventing one silently
+    # would overclaim; quantum-vulnerable=false is the only verdict.
     return None  # unknown / unparameterised: no level claim
 
 
@@ -127,7 +138,12 @@ def _signature_vulnerable(name: str, asset: dict):
     if asset.get("ca_quantum_vulnerable") is not None:
         return asset["ca_quantum_vulnerable"]
     lowered = name.lower()
-    if lowered.startswith(("ml-dsa", "slh-dsa")) or "xmss" in lowered:
+    # HashSLH-DSA / composite ML-DSA first: their labels contain the
+    # classical tokens "dsa"/"ecdsa"/"rsa" checked below, but
+    # composite verification requires both component signatures, so
+    # breaking the classical component alone does not forge.
+    if lowered.startswith(("ml-dsa", "slh-dsa", "hashslh-dsa",
+                           "mldsa")) or "xmss" in lowered:
         return False
     if any(token in lowered for token in (
             "rsa", "ecdsa", "ed25519", "ed448", "dsa")):

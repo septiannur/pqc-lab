@@ -3,6 +3,37 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 44: OID coverage (backlog #46)
+- Hypothesis: HashSLH-DSA and composite ML-DSA keys/signatures read
+  as unknown OIDs, and `_decode_oid` mis-decoded OIDs whose first
+  subidentifier is multi-byte (arc0=2, arc1>=40), so real PQC assets
+  could be mislabelled or left unclassified.
+- Sources: RFC 9909 section 3 (HashSLH-DSA sigAlgs 35-46 under
+  2.16.840.1.101.3.4.3, same OID for public key and signature,
+  parameters MUST be absent, not interchangeable with pure
+  SLH-DSA); RFC 10073 (composite ML-DSA OIDs 1.3.6.1.5.5.7.6.37-.54,
+  same OID for public key and signature, parameters MUST be
+  absent); X.690 OID encoding (first subidentifier is one base-128
+  value encoding 40*arc0+arc1).
+- Metric: constructed DER round-trips for 2.48/2.999/0.39/1.39/2.16
+  plus non-minimal/truncated rejection; SPKI fixtures for HashSLH-DSA
+  .35 and composite .40 inventoried vulnerable=False with exact
+  labels; signature-OID path False for both families; unknown
+  neighbour arcs (sigAlgs .34/.47, pkix .55) stay unknown; CBOM
+  primitive=signature, quantum-vulnerable=false, HashSLH level
+  correct, pinned CycloneDX 1.6 schema VALID; full suite green.
+- Evaluation: 2026-12-30, same run.
+- Result: PASS -- all 12 HashSLH-DSA and 18 composite ML-DSA OIDs
+  mapped vulnerable=False; composite verdict rests on verification
+  requiring both component signatures (breaking the classical
+  component alone does not forge), which is not a quantum-proof
+  claim and leaves the classical component subject to IR 8547
+  deprecation standalone; no NIST level claim is made for
+  composites in CBOM. Prototype Entrust-arc draft composite OIDs
+  are not mapped. CBOM pinned-schema VALID; suite 158/158
+  (8 new tests). Next: backlog #47 (DER-binary CRL/PKCS#7,
+  hyphenated PEM labels).
+
 ## 2026-12-29 — Iteration 43: remaining PEM labels (backlog #45)
 - Hypothesis: `X509 CRL`, `DH PARAMETERS`, `EC PARAMETERS` and
   `PKCS7` blocks were silently skipped, so a tree holding only

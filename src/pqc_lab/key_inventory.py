@@ -155,6 +155,59 @@ _SLH_DSA = [
 for _i, _name in enumerate(_SLH_DSA):
     _ALGORITHMS[f"2.16.840.1.101.3.4.3.{20 + _i}"] = (_name, False)
 
+# HashSLH-DSA (RFC 9909 section 3): pre-hash variants, sigAlgs
+# 35-46 on the same NIST CSOR arc; same OID for public key and
+# signature, parameters MUST be absent. HashSLH-DSA keys are not
+# interchangeable with pure SLH-DSA (.20-.31) keys.
+_HASH_SLH_DSA = [
+    "HashSLH-DSA-SHA2-128s-with-SHA256",
+    "HashSLH-DSA-SHA2-128f-with-SHA256",
+    "HashSLH-DSA-SHA2-192s-with-SHA512",
+    "HashSLH-DSA-SHA2-192f-with-SHA512",
+    "HashSLH-DSA-SHA2-256s-with-SHA512",
+    "HashSLH-DSA-SHA2-256f-with-SHA512",
+    "HashSLH-DSA-SHAKE-128s-with-SHAKE128",
+    "HashSLH-DSA-SHAKE-128f-with-SHAKE128",
+    "HashSLH-DSA-SHAKE-192s-with-SHAKE256",
+    "HashSLH-DSA-SHAKE-192f-with-SHAKE256",
+    "HashSLH-DSA-SHAKE-256s-with-SHAKE256",
+    "HashSLH-DSA-SHAKE-256f-with-SHAKE256",
+]
+for _i, _name in enumerate(_HASH_SLH_DSA):
+    _ALGORITHMS[f"2.16.840.1.101.3.4.3.{35 + _i}"] = (_name, False)
+
+# Composite ML-DSA (RFC 10073): pkix alg arc 1.3.6.1.5.5.7.6.37-.54;
+# same OID for public key and signature, parameters MUST be absent.
+# Verification requires BOTH component signatures, so breaking the
+# classical component alone (Shor) does not forge -- hence
+# vulnerable=False, the same verdict class as hybrid TLS groups.
+# This is not a quantum-proof claim: the classical component remains
+# subject to IR 8547 deprecation as a standalone algorithm.
+# Prototype Entrust-arc composite OIDs from early drafts are NOT
+# mapped; draft OIDs are never guessed.
+_COMPOSITE_ML_DSA = [
+    "MLDSA44-RSA2048-PSS-SHA256 (composite)",
+    "MLDSA44-RSA2048-PKCS15-SHA256 (composite)",
+    "MLDSA44-Ed25519-SHA512 (composite)",
+    "MLDSA44-ECDSA-P256-SHA256 (composite)",
+    "MLDSA65-RSA3072-PSS-SHA512 (composite)",
+    "MLDSA65-RSA3072-PKCS15-SHA512 (composite)",
+    "MLDSA65-RSA4096-PSS-SHA512 (composite)",
+    "MLDSA65-RSA4096-PKCS15-SHA512 (composite)",
+    "MLDSA65-ECDSA-P256-SHA512 (composite)",
+    "MLDSA65-ECDSA-P384-SHA512 (composite)",
+    "MLDSA65-ECDSA-brainpoolP256r1-SHA512 (composite)",
+    "MLDSA65-Ed25519-SHA512 (composite)",
+    "MLDSA87-ECDSA-P384-SHA512 (composite)",
+    "MLDSA87-ECDSA-brainpoolP384r1-SHA512 (composite)",
+    "MLDSA87-Ed448-SHAKE256 (composite)",
+    "MLDSA87-RSA3072-PSS-SHA512 (composite)",
+    "MLDSA87-RSA4096-PSS-SHA512 (composite)",
+    "MLDSA87-ECDSA-P521-SHA512 (composite)",
+]
+for _i, _name in enumerate(_COMPOSITE_ML_DSA):
+    _ALGORITHMS[f"1.3.6.1.5.5.7.6.{37 + _i}"] = (_name, False)
+
 _CURVES = {
     "1.2.840.10045.3.1.7": "P-256",
     "1.3.132.0.34": "P-384",
@@ -267,17 +320,38 @@ class _CertificateAsset(dict):
 
 
 def _decode_oid(content: bytes) -> str:
+    """Decode OID content bytes per X.690.
+
+    Every subidentifier is one base-128 value; the first encodes
+    40*arc0+arc1 and may itself be multi-byte (arc0=2 allows
+    arc1 >= 40, e.g. 2.48 encodes as 0x81 0x00). Non-minimal DER
+    (leading 0x80 in a subidentifier), empty and truncated content
+    are rejected, never guessed.
+    """
     if not content:
         raise ValueError("empty OID")
-    arcs = [content[0] // 40, content[0] % 40]
+    subidentifiers = []
     value = 0
-    for byte in content[1:]:
+    at_start = True
+    for byte in content:
+        if at_start and byte == 0x80:
+            raise ValueError("non-minimal OID subidentifier")
+        at_start = False
         value = (value << 7) | (byte & 0x7F)
         if not byte & 0x80:
-            arcs.append(value)
+            subidentifiers.append(value)
             value = 0
-    if content[-1] & 0x80:
+            at_start = True
+    if not at_start:
         raise ValueError("truncated OID arc")
+    first = subidentifiers[0]
+    if first < 40:
+        arcs = [0, first]
+    elif first < 80:
+        arcs = [1, first - 40]
+    else:
+        arcs = [2, first - 80]
+    arcs.extend(subidentifiers[1:])
     return ".".join(str(a) for a in arcs)
 
 
@@ -2854,8 +2928,10 @@ def _signature_vulnerable(sig_oid: str) -> bool | None:
 
     Known classical signature OIDs (RSA/ECDSA/EdDSA/DSA families in
     ``_SIGNATURE_ALGORITHMS``) are True; standardized PQC OIDs in
-    ``_ALGORITHMS`` keep their label; anything else is unknown,
-    never guessed (e.g. HashSLH-DSA / composite OIDs not yet mapped).
+    ``_ALGORITHMS`` -- including HashSLH-DSA (RFC 9909) and
+    composite ML-DSA (RFC 10073), which use the same OID for public
+    key and signature -- keep their verdict; anything else is
+    unknown, never guessed.
     """
     if sig_oid in _SIGNATURE_ALGORITHMS:
         return True

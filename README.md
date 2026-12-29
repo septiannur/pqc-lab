@@ -265,8 +265,19 @@ nothing about TrustedUserCAKeys or system known_hosts). Assets are
 classified by
 OID / key type as
 quantum-vulnerable (RSA with modulus size, EC curves, Ed25519/Ed448,
-X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA by their
-NIST CSOR OIDs, XMSS), or unknown (never guessed). Private-key blocks
+X25519/X448, DSA, DH), post-quantum (ML-KEM, ML-DSA, SLH-DSA and
+HashSLH-DSA pre-hash variants (RFC 9909 sigAlgs .35-.46) by their
+NIST CSOR OIDs, composite ML-DSA (RFC 10073, pkix arc
+1.3.6.1.5.5.7.6.37-.54), XMSS), or unknown (never guessed; neighbour
+arcs such as sigAlgs .34/.47 stay unknown). HashSLH-DSA and composite
+ML-DSA use the same OID for public key and signature. Composite
+verification requires both component signatures, so breaking the
+classical component alone does not forge and composites are not
+counted quantum-vulnerable -- that is not a quantum-proof claim, and
+the classical component remains subject to IR 8547 deprecation as a
+standalone algorithm; CBOM exports carry no NIST level claim for
+composites. OID decoding follows X.690 (multi-byte first
+subidentifier, e.g. 2.48). Private-key blocks
 are counted and skipped without parsing. A verified signature is not
 chain validation: no trust anchor, name-constraint or policy check,
 X.509 revocation (CRL/OCSP) is not checked, SSH revocation is checked
