@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 PRIMITIVES: dict[str, str] = {
     "RSA": "pke",
     "ECDSA/secp256k1": "signature",
+    "ECDSA (P-256/P-384/P-521/secp256k1)": "signature",
     "Ed25519": "signature",
     "Diffie-Hellman/ECDH": "key-agree",
     "SHA-1/MD5 (legacy)": "hash",

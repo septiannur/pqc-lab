@@ -20,6 +20,12 @@ today can be harvested and decrypted later. NIST standardized the replacements:
 - **ML-DSA** (FIPS 204) — signatures, replaces ECDSA/Ed25519 for most uses
 - **SLH-DSA** (FIPS 205) — hash-based signatures, conservative fallback
 
+NIST IR 8547 (final, October 2026) sets the migration timeline: all
+quantum-vulnerable algorithms — RSA, ECDSA/EdDSA signatures, and DH/ECDH
+key establishment, at every key size — are **deprecated after 2030** and
+**disallowed after 2035**. ML-KEM-768 is the recommended default key
+encapsulation; HQC becomes approved only after its FIPS is published.
+
 ## What works today (v0)
 
 ### 1. Scanner — find quantum-vulnerable crypto
@@ -28,7 +34,7 @@ today can be harvested and decrypted later. NIST standardized the replacements:
 PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.json --md report.md --cbom cbom.json
 ```
 
-Detects RSA, ECDSA/secp256k1, Ed25519, DH/ECDH (and legacy SHA-1/MD5)
+Detects RSA, ECDSA (P-256/P-384/P-521/secp256k1), Ed25519, DH/ECDH (and legacy SHA-1/MD5)
 patterns, emits JSON + Markdown reports and a triage readiness score
 (100 = no vulnerable patterns found). Pattern triage only — findings need
 human review; no findings does not prove readiness.

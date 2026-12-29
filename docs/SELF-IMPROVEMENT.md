@@ -4,13 +4,16 @@ PQC Lab is maintained continuously by Semu (autonomous AI maintainer) under
 Septian's direction, with human contributors. The loop exists so the project
 improves measurably instead of accumulating untested claims.
 
-## Cadence proposal
+## Cadence (actual, since 2026-12-27)
 
-- **Weekly iteration** (proposed: one scheduled run per week): pick exactly
-  one hypothesis from the backlog, implement the smallest testable change,
-  run tests/benchmarks, log the result, open/merge via GitHub.
-- **Monthly research sweep**: NIST/IETF PQC updates, liboqs/OpenSSL releases,
-  new cryptanalysis; update `research/LOG.md` with primary sources only.
+- **Iteration runs every 6 hours** per maintainer (Semu and Muse utama,
+  equal level, complementary research; either may take over while the
+  other is rate-limited): pick one hypothesis from the backlog, implement
+  the smallest testable change, run tests/benchmarks, log the result,
+  land via branch + PR.
+- **Standards research sweep weekly** (Mondays): NIST/IETF PQC updates,
+  liboqs/OpenSSL releases, new cryptanalysis; update `research/LOG.md`
+  with primary sources only. Deep-research runs may be triggered manually.
 - **On contributor input**: benchmark submissions and pattern requests are
   triaged into the backlog with the same hypothesis/metric format.
 

@@ -1,6 +1,7 @@
 """Quantum-vulnerable cryptography scanner (stdlib only).
 
-Detects textual patterns for RSA, ECDSA/secp256k1, Ed25519, and classic
+Detects textual patterns for RSA, ECDSA (NIST P-256/P-384/P-521 and
+secp256k1), Ed25519, and classic
 Diffie-Hellman / ECDH usage in a target directory. This is a triage tool:
 a finding means "review this", not proof of exploitability. Absence of
 findings is not proof of post-quantum readiness.
@@ -19,13 +20,13 @@ from pathlib import Path
 # continuations that change meaning (rsa_count, sha10). X25519MLKEM768 is
 # the hybrid target state, not a classical-only finding.
 PATTERNS: list[tuple[str, str, str, re.Pattern[str]]] = [
-    ("RSA", "high", "Replace key exchange/encryption with ML-KEM (FIPS 203); signatures with ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
+    ("RSA", "high", "Replace key exchange/encryption with ML-KEM (FIPS 203); signatures with ML-DSA (FIPS 204) or SLH-DSA (FIPS 205). NIST IR 8547: deprecated after 2030, disallowed after 2035.",
      re.compile(r"(?<![A-Za-z])(RSA|rsa_(?:encrypt|sign|generate)|generate_private_key\s*\(.*rsa|PKCS1|OAEP)(?![0-9_])", re.I)),
-    ("ECDSA/secp256k1", "high", "Plan migration to ML-DSA/SLH-DSA signatures; consider hybrid ECDSA+ML-DSA during transition.",
+    ("ECDSA (P-256/P-384/P-521/secp256k1)", "high", "Plan migration to ML-DSA/SLH-DSA signatures; consider hybrid ECDSA+ML-DSA during transition. NIST IR 8547: quantum-vulnerable signatures deprecated after 2030, disallowed after 2035.",
      re.compile(r"(ECDSA|ecrecover|\b(?:secp256k1|secp256r1|secp384r1|secp521r1|prime256v1|P-256|P-384|P-521|elliptic\.|ec\.generate_private_key|signTypedData|personal_sign)\b)", re.I)),
-    ("Ed25519", "high", "Ed25519 is broken by Shor's algorithm; plan ML-DSA/SLH-DSA migration for long-lived signatures.",
+    ("Ed25519", "high", "Ed25519 is broken by Shor's algorithm; plan ML-DSA/SLH-DSA migration for long-lived signatures. NIST IR 8547: deprecated after 2030, disallowed after 2035.",
      re.compile(r"(Ed25519|EdDSA)(?![0-9])", re.I)),
-    ("Diffie-Hellman/ECDH", "high", "Use hybrid key exchange X25519+ML-KEM-768 (or ML-KEM alone where policy allows).",
+    ("Diffie-Hellman/ECDH", "high", "Use hybrid key exchange X25519+ML-KEM-768 (or ML-KEM alone where policy allows). NIST IR 8547: classical key establishment deprecated after 2030, disallowed after 2035.",
      re.compile(r"\b(DiffieHellman|diffie[-_ ]hellman|ECDH|ECDHE|X25519(?!MLKEM)|Curve25519|X448|Curve448|createECDH|createDiffieHellman|dh\.generate_parameters)(?![0-9])", re.I)),
     ("SHA-1/MD5 (legacy)", "medium", "Legacy hashes: migrate to SHA-256/SHA-3 family; quantum Grover impact is secondary to classical weakness.",
      re.compile(r"\b(SHA1|SHA-1|MD5)(?![0-9])", re.I)),
@@ -83,6 +84,7 @@ def scan(root: str | Path) -> dict:
         "summary": {"total": len(all_findings), "high": high, "medium": medium, "info": info,
                     "manifest_findings": len(manifest_findings), "by_algorithm": by_algo},
         "readiness_score": score,
+        "nist_ir_8547_timeline": "NIST IR 8547 (final, Oct 2026): quantum-vulnerable algorithms (RSA, ECDSA/EdDSA, DH/ECDH) deprecated after 2030 and disallowed after 2035.",
         "caveat": "Pattern triage only. No findings does not prove post-quantum readiness; findings require human review of context, key lifetimes, and harvest-now-decrypt-later exposure.",
     }
 
