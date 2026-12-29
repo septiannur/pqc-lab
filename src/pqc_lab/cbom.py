@@ -439,7 +439,12 @@ def to_cbom(report: dict, *, timestamp: str | None = None,
                 "name": str(report.get("target", "scan-target")),
             },
             "properties": [
-                {"name": "pqc-lab:readiness-score", "value": str(report.get("readiness_score", ""))},
+                # None = not scored (0 files read, issue #10 item 1);
+                # say so instead of serializing the literal "None".
+                {"name": "pqc-lab:readiness-score",
+                 "value": ("not-scored (0 files scanned)"
+                           if report.get("readiness_score") is None
+                           else str(report.get("readiness_score", "")))},
                 {"name": "pqc-lab:caveat", "value": str(report.get("caveat", ""))},
             ] + ([{"name": "pqc-lab:key-inventory-summary",
                    "value": ", ".join(

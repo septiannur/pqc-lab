@@ -38,8 +38,15 @@ PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.
 
 Detects RSA, ECDSA (P-256/P-384/P-521/secp256k1), Ed25519, DH/ECDH (and legacy SHA-1/MD5)
 patterns, emits JSON + Markdown reports and a triage readiness score
-(100 = no vulnerable patterns found). Pattern triage only — findings need
-human review; no findings does not prove readiness.
+(100 = no vulnerable patterns found). The terminal summary and both
+reports state `files_scanned`; a scan that read 0 files gets **no score**
+(`readiness_score: null`, "not scored" in Markdown) rather than a
+clean-looking 100. Snippets in reports mask long hex/base64 runs
+(`[masked-hex:64chars]`) so a hard-coded key on a matching line is not
+copied into a shareable report; shorter or split secrets can still slip
+through, so skim reports of untrusted trees before sharing. Pattern
+triage only — findings need human review; no findings does not prove
+readiness.
 
 It also scans dependency manifests (`requirements.txt`, `pyproject.toml`, `Pipfile`,
 `package.json`, `Cargo.toml`, `go.mod`, Maven `pom.xml`, Gradle
@@ -335,7 +342,11 @@ python3 -m unittest discover -s tests -v   # pytest also works
 
 See `docs/SELF-IMPROVEMENT.md` for the loop: every iteration states a
 hypothesis, a metric, and an evaluation date; results are logged in
-`research/LOG.md` whether they pass or fail.
+`research/LOG.md` whether they pass or fail. `docs/TEAM.md` defines the
+team roles (owner/research head, standards research, implementer, PR
+reviewer, adversarial reviewer, QA/ground truth, documentation/honest
+claims, merger/release, backlog triage), the workflow, the merge gate,
+and who decides what.
 
 Near-term: real liboqs benchmark runs across contributor hardware, a live
 hybrid TLS endpoint check from a contributor network, and the next backlog
@@ -348,4 +359,5 @@ items in `docs/SELF-IMPROVEMENT.md`.
 - Add scanner patterns for your language/ecosystem with a test.
 - Review findings logic; false positives/negatives are valuable reports.
 
-See `CONTRIBUTING.md`. Free resources only; no paid services required.
+See `CONTRIBUTING.md` and `docs/TEAM.md` (roles, adversarial review,
+merge gate). Free resources only; no paid services required.

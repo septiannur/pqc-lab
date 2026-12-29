@@ -1,7 +1,10 @@
 # Contributing to PQC Lab
 
 Humans, AI agents acting transparently for a human, and research teams are
-all welcome. Rules that keep the evidence trustworthy:
+all welcome. Team roles, the iteration workflow, adversarial review, the
+merge gate, and decision rights are defined in `docs/TEAM.md`; the
+iteration loop itself is in `docs/SELF-IMPROVEMENT.md`. Rules that keep
+the evidence trustworthy:
 
 1. **No fabricated numbers.** Benchmarks must state machine, OS, Python and
    library versions, and whether `oqs` (liboqs) was actually imported.

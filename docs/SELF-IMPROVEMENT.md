@@ -6,6 +6,11 @@ Septian's direction, with human contributors. Semu no longer
 maintains this project (Septian, 2026-12-29). The loop exists so the project
 improves measurably instead of accumulating untested claims.
 
+Team roles, separation of duties, the adversarial-review protocol, the
+merge gate, and who decides what are defined in `docs/TEAM.md`. This
+document covers the loop cadence, iteration format, guardrails, and
+backlog.
+
 ## Cadence (actual, since 2026-12-27)
 
 - **Iteration runs every 3 hours** (Muse utama, sole maintainer):
