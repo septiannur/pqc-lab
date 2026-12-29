@@ -299,3 +299,10 @@ Every iteration records, before implementation:
     group verdict unchanged, exit 1; local OpenSSL server stays
     suspicious-only, suite 127/127. `no_interception_signal` is
     explicitly not proof of origin.)
+43. ~~Offer all three RFC 10024 hybrids in tls_check ClientHello
+    (only X25519MLKEM768 was offered, so FIPS-only NIST-curve hybrid
+    servers read "classical"); label pure ML-KEM 0x0200-0x0202 if
+    seen, never offer them.~~ Done 2026-12-29 (iteration 41;
+    offered order 0x11EC/0x11EB/0x11ED then classical, synthetic HRR
+    for both NIST-curve hybrids, pure ML-KEM labelled not hybrid,
+    suite 130/130.)

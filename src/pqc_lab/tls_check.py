@@ -70,6 +70,9 @@ GROUPS = {
     0x11EB: "SecP256r1MLKEM768",
     0x11EC: "X25519MLKEM768",
     0x11ED: "SecP384r1MLKEM1024",
+    0x0200: "MLKEM512",
+    0x0201: "MLKEM768",
+    0x0202: "MLKEM1024",
     0x6399: "X25519Kyber768Draft00",
     0x639A: "SecP256r1Kyber768Draft00",
     0x001D: "x25519",
@@ -80,13 +83,22 @@ GROUPS = {
     0x0100: "ffdhe2048",
     0x0101: "ffdhe3072",
 }
-# Standardized ML-KEM hybrid groups (IANA, draft-ietf-tls-mlkem).
+# Standardized ML-KEM hybrid groups (RFC 10024).
 HYBRID_GROUPS = {0x11EB, 0x11EC, 0x11ED}
 # Pre-standard Kyber draft hybrids: post-quantum in intent, but NOT the
 # standardized ML-KEM groups. A server selecting one is not counted as a
 # standardized hybrid verdict.
 PRE_STANDARD_HYBRID_GROUPS = {0x6399, 0x639A}
-OFFERED_GROUPS = [0x11EC, 0x001D, 0x0017, 0x0018]
+# Pure ML-KEM groups (draft-ietf-tls-mlkem, RFC Editor queue,
+# Recommended N): post-quantum but not hybrid. Labelled if seen,
+# deliberately NOT offered, so a server cannot select one over a
+# hybrid and muddy the hybrid verdict.
+PURE_MLKEM_GROUPS = {0x0200, 0x0201, 0x0202}
+# Offer all three RFC 10024 hybrids (X25519MLKEM768 first, the only
+# Recommended-Y group) before classical fallbacks, so a FIPS-only
+# server supporting only the NIST-curve hybrids is not a false
+# negative.
+OFFERED_GROUPS = [0x11EC, 0x11EB, 0x11ED, 0x001D, 0x0017, 0x0018]
 
 # RFC 8446 section 4.1.3: HelloRetryRequest is a ServerHello whose
 # random is the fixed value SHA-256("HelloRetryRequest"). Iteration 37
@@ -201,6 +213,9 @@ def parse_server_record(record: bytes) -> dict:
                 "standardized-mlkem-hybrid" if group in HYBRID_GROUPS else
                 "pre-standard-kyber-draft-hybrid (not ML-KEM; migrate to "
                 "0x11EC X25519MLKEM768)" if group in PRE_STANDARD_HYBRID_GROUPS
+                else "pure-mlkem (draft-ietf-tls-mlkem, RFC Editor queue, "
+                "Recommended N; post-quantum but not hybrid)"
+                if group in PURE_MLKEM_GROUPS
                 else "classical")
             if ext_len >= 4:  # ServerHello form carries the share itself
                 result["server_share_bytes"] = struct.unpack(

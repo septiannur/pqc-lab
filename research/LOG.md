@@ -3,6 +3,21 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iteration 41: offer all RFC 10024 hybrids (backlog #43)
+- Sources: RFC 10024 (Standards Track, Aug 2026) defines three hybrid
+  groups X25519MLKEM768 0x11EC (Recommended Y), SecP256r1MLKEM768
+  0x11EB and SecP384r1MLKEM1024 0x11ED (Recommended N); pure ML-KEM
+  0x0200-0x0202 remain draft-ietf-tls-mlkem-11 in the RFC Editor
+  queue, Recommended N, no RFC number yet.
+- Gap: tls_check offered only 0x11EC, so a FIPS-only server
+  supporting only the NIST-curve hybrids answered classical — a
+  false negative. Pure ML-KEM codepoints were unlabelled.
+- Result: PASS — ClientHello offers 0x11EC/0x11EB/0x11ED before
+  classical fallbacks; pure ML-KEM labelled `pure-mlkem` if seen,
+  never offered, exit code unchanged (not a hybrid verdict);
+  comment attribution fixed to RFC 10024. Suite 130/130 (3 new
+  tests). Backlog #9 (live origin validation) stays open.
+
 ## 2026-12-29 — Iteration 40: tls_check --verify-peer terminator verification (backlog #42)
 - Hypothesis: completing full handshakes (stdlib ssl, separate
   connections, no application data) after the group probe detects an
