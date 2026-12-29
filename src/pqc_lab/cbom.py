@@ -156,7 +156,7 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
         kind = asset.get("kind", "public-key")
         # A KRL is revocation data, not an algorithm or key: it gets
         # no algorithm component (that would invent one).
-        ref = None if kind == "ssh-krl" else algorithm_ref(
+        ref = None if kind in ("ssh-krl", "sshd-config") else algorithm_ref(
             algorithm, vulnerable)
         properties = [
             {"name": "pqc-lab:kind", "value": kind},
@@ -183,7 +183,7 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "issuer_constraint_status", "revocation_status",
                       "ssh_line_kind", "ssh_marker",
                       "cert_authority_line", "revoked_marker",
-                      "principals_any", "trust_status",
+                      "principals_any", "trust_status", "sshd_trust_status",
                       "format_version", "krl_version", "generated_date",
                       "comment", "revoked_explicit_keys",
                       "revoked_fingerprints",
@@ -205,7 +205,9 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                       "host_patterns", "authorized_keys_options",
                       "unknown_authorized_keys_options",
                       "principals_restriction", "line_notes",
-                      "trusted_principals", "trust_blockers",
+                      "trusted_principals", "sshd_trusted_principals",
+                      "sshd_trust_blockers", "sshd_trust_conditions",
+                      "trust_blockers",
                       "trust_conditions"):
             if asset.get(field):
                 properties.append({
@@ -255,6 +257,21 @@ def _asset_components(inventory: dict, existing_refs: dict[str, str]) -> list[di
                 "cryptoProperties": {
                     "assetType": "certificate",
                     "certificateProperties": cert_props,
+                },
+                "evidence": {"occurrences": [
+                    {"location": str(asset.get("file", ""))}]},
+                "properties": properties,
+            })
+        elif kind == "sshd-config":
+            components.append({
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto/sshd-config/{i}",
+                "name": f"sshd_config trust store ({asset.get('file', '')})",
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "other",
+                    },
                 },
                 "evidence": {"occurrences": [
                     {"location": str(asset.get("file", ""))}]},

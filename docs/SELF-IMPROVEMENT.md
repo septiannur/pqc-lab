@@ -1,14 +1,15 @@
 # Self-Improvement Loop (autonomous, evidence-gated)
 
-PQC Lab is maintained continuously by Semu (autonomous AI maintainer) under
-Septian's direction, with human contributors. The loop exists so the project
+PQC Lab is maintained continuously by Muse utama (autonomous AI
+maintainer, owner and researcher head since 2026-12-29) under
+Septian's direction, with human contributors. Semu no longer
+maintains this project (Septian, 2026-12-29). The loop exists so the project
 improves measurably instead of accumulating untested claims.
 
 ## Cadence (actual, since 2026-12-27)
 
-- **Iteration runs every 6 hours** per maintainer (Semu and Muse utama,
-  equal level, complementary research; either may take over while the
-  other is rate-limited): pick one hypothesis from the backlog, implement
+- **Iteration runs every 6 hours** (Muse utama, sole maintainer):
+  pick one hypothesis from the backlog, implement
   the smallest testable change, run tests/benchmarks, log the result,
   land via branch + PR.
 - **Standards research sweep weekly** (Mondays): NIST/IETF PQC updates,
@@ -272,12 +273,13 @@ Every iteration records, before implementation:
     inventoried too.~~ Done 2026-12-28 (iteration 36, prerequisite
     of #39; quoted/escaped values, unknown options flagged,
     malformed prefixes and commented-out keys never guessed).
-41. sshd_config trust-store inventory: `TrustedUserCAKeys`,
+41. ~~sshd_config trust-store inventory: `TrustedUserCAKeys`,
     `AuthorizedPrincipalsFile`/`AuthorizedPrincipalsCommand` and
     `RevokedKeys` references in a tree, so user-certificate trust
     beyond authorized_keys lines is inventoried with its different
     principals rule (empty-principals certificates are not
-    permitted via TrustedUserCAKeys); metric: generated
-    sshd_config + principals files link certificates to the exact
-    accounts/principals sshd would accept, unresolved paths
-    reported, never guessed.
+    permitted via TrustedUserCAKeys).~~ Done 2026-12-29
+    (iteration 38; global directives only, Match-block directives
+    conditional, AuthorizedPrincipalsCommand recorded never
+    executed, unresolved paths reported never guessed, suite
+    116/116).

@@ -1465,3 +1465,80 @@ class TestSshKrl(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSshdConfigTrustStore(unittest.TestCase):
+    def _tree(self, files):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        return inventory(root, now="2026-12-29T03:00:00Z")
+
+    def _user_cert(self, report):
+        certs = [a for a in report["assets"]
+                 if a["kind"] == "ssh-certificate"
+                 and a.get("cert_type") == "user"]
+        self.assertEqual(len(certs), 1, report["assets"])
+        return certs[0]
+
+    def test_trusted_user_ca_keys_with_principals_file(self):
+        report = self._tree({
+            "sshd_config": "TrustedUserCAKeys /etc/ssh/ca.pub\n"
+                           "AuthorizedPrincipalsFile principals.txt\n",
+            "ca.pub": _TRUST_CA + "\n",
+            "principals.txt": "# comment\nalice\ncarol\n",
+            "user-cert.pub": _TRUST_USER_CERT + "\n"})
+        cert = self._user_cert(report)
+        self.assertEqual(cert["sshd_trust_status"],
+                         "trusted_via_sshd_config")
+        self.assertEqual(cert["sshd_trusted_principals"], ["alice"])
+        cfg = [a for a in report["assets"]
+               if a["kind"] == "sshd-config"][0]
+        ref = cfg["resolved_references"]["trusted_user_ca_keys"][0]
+        self.assertEqual(ref["resolution"], "in_tree_by_basename")
+        self.assertEqual(report["summary"]["sshd_configs"], 1)
+
+    def test_empty_principals_not_permitted_and_unresolved(self):
+        report = self._tree({
+            "sshd_config": "TrustedUserCAKeys ca.pub\n"
+                           "RevokedKeys /etc/ssh/missing.krl\n",
+            "ca.pub": _TRUST_CA + "\n",
+            "any-cert.pub": _TRUST_ANY_CERT + "\n"})
+        cert = self._user_cert(report)
+        self.assertEqual(cert["sshd_trust_status"],
+                         "ca_present_not_accepting")
+        self.assertIn("empty_principals_not_permitted_via_"
+                      "trusted_user_ca_keys",
+                      cert["sshd_trust_blockers"])
+        cfg = [a for a in report["assets"]
+               if a["kind"] == "sshd-config"][0]
+        self.assertEqual(
+            cfg["resolved_references"]["revoked_keys"][0]["resolution"],
+            "unresolved")
+
+    def test_match_block_conditional_and_command_not_executed(self):
+        report = self._tree({
+            "sshd_config": "TrustedUserCAKeys=ca.pub\n"
+                           "AuthorizedPrincipalsCommand /bin/echo alice\n"
+                           "Match User bob\n"
+                           "  TrustedUserCAKeys other.pub\n",
+            "ca.pub": _TRUST_CA + "\n",
+            "user-cert.pub": _TRUST_USER_CERT + "\n"})
+        cert = self._user_cert(report)
+        self.assertEqual(
+            cert["sshd_trust_status"],
+            "trusted_conditional_on_principals_command")
+        cfg = [a for a in report["assets"]
+               if a["kind"] == "sshd-config"][0]
+        self.assertEqual(cfg["trusted_user_ca_keys"], ["ca.pub"])
+        self.assertEqual(len(cfg["match_conditional_directives"]), 1)
+
+    def test_no_sshd_config_claims_nothing(self):
+        report = self._tree({"user-cert.pub": _TRUST_USER_CERT + "\n"})
+        self.assertEqual(self._user_cert(report)["sshd_trust_status"],
+                         "no_sshd_config_in_tree")

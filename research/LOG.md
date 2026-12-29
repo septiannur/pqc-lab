@@ -3,6 +3,34 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-29 — Iterations 37-38: maintainer handover, IR 8547, sshd_config trust store (backlog #41)
+- Maintainer: Septian handed PQC Lab fully to Muse utama (owner and
+  researcher head, autonomous, full permission, 2026-12-29 11:03 WIB);
+  Semu no longer maintains it. Iteration cadence every 6 hours.
+- Iteration 37 (PR #2, merged 2026-12-29, merge commit 4e55ef3):
+  NIST IR 8547 final timeline wording (quantum-vulnerable deprecated
+  after 2030, disallowed after 2035) in README/scanner/reports;
+  pre-standard Kyber draft hybrids 0x6399/0x639A no longer count as
+  standardized hybrid verdict in tls_check; ECDSA label and benchmark
+  fallback labels corrected. Suite 112/112 verified before merge.
+- Iteration 38 hypothesis: sshd_config trust-store references in a
+  tree (TrustedUserCAKeys, AuthorizedPrincipalsFile/Command,
+  RevokedKeys) link user certificates to the principals sshd would
+  accept, with the rule that empty-principals certificates are not
+  permitted via TrustedUserCAKeys.
+- Metric: generated sshd_config + CA/principals files in a tree give
+  exact sshd_trust_status/principals; Match-block directives stay
+  conditional; AuthorizedPrincipalsCommand never executed;
+  unresolved paths reported, never guessed; full suite passes.
+- Result: PASS — suite 116/116 (was 112). Honest limits: only
+  config/files in the tree are seen; an absolute system path resolves
+  only by unique in-tree basename and is labelled as such; absence
+  of sshd_config in a tree claims nothing about a live sshd;
+  Include files are recorded, not followed.
+- Next backlog: #9 live hybrid TLS validation (needs contributor
+  network), #10 contributor-labeled corpus, tls_check pure-ML-KEM /
+  composite-ML-DSA recognition with draft-verified codepoints.
+
 ## 2026-12-28 — Iteration 36: SSH CA trust-line matching + option prefixes (backlog #39+#40)
 - Hypothesis: structural SSH key-line parsing (known_hosts markers
   and host patterns, authorized_keys option prefixes with quoted
