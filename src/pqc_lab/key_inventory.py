@@ -3544,6 +3544,66 @@ def _der_assets(raw: bytes, suffix: str) -> list[dict]:
     return []
 
 
+_INCOMPLETE_COUNTERS = ("files_failed", "malformed_pem_blocks",
+                        "malformed_der_files", "malformed_ssh_lines",
+                        "post_processing_failures",
+                        "unhandled_pem_labels")
+
+
+def exit_code_for_summary(summary: dict) -> tuple[int, bool, list, str]:
+    """(exit_code, inventory_complete, incomplete_reasons, exit_reason).
+
+    Exit-code contract (backlog #53, iteration 51): 0 = no
+    quantum-vulnerable asset found AND the inventory is complete;
+    1 = quantum-vulnerable assets found; 2 = nothing vulnerable
+    found but the inventory is incomplete, so "clean" is unproven.
+    Incomplete means any input was not evaluated or not classified:
+    files_failed / malformed_pem_blocks / malformed_der_files /
+    malformed_ssh_lines / post_processing_failures /
+    unhandled_pem_labels non-empty, a missing target, or assets
+    whose quantum vulnerability is unknown (an unmapped OID could
+    be classical; unknown is never read as clean). Private-key
+    blocks skipped by design do NOT make the inventory incomplete
+    -- they are counted in private_key_blocks_skipped and exit 0
+    makes no claim about their algorithm. Expired/not-yet-valid
+    certificates and invalid signatures are findings on evaluated
+    assets, not incompleteness, and do not change the exit code
+    (separate policy question, backlog). When vulnerable assets
+    AND incompleteness coexist the code stays 1, exactly as before
+    iteration 51, so consumers checking ``== 1`` keep working and
+    ``!= 0`` consumers are safe either way; the incompleteness
+    remains explicit in inventory_complete / incomplete_reasons /
+    exit_reason. The only behaviour change is that trees which
+    previously exited a false 0 now exit 2.
+    """
+    def count(value) -> int:
+        if isinstance(value, dict):
+            return sum(count(v) for v in value.values())
+        if isinstance(value, (list, tuple)):
+            return len(value)
+        return int(value or 0)
+
+    reasons = [name for name in _INCOMPLETE_COUNTERS
+               if count(summary.get(name))]
+    if summary.get("target_not_found"):
+        reasons.append("target_not_found")
+    # unknown_algorithm_assets excludes non-key assets whose
+    # quantum_vulnerable=None means not-applicable (sshd-config,
+    # ssh-krl); fall back to the raw unknown count for summaries
+    # built elsewhere.
+    if count(summary.get("unknown_algorithm_assets",
+                         summary.get("unknown"))):
+        reasons.append("unknown_assets")
+    complete = not reasons
+    if summary.get("quantum_vulnerable"):
+        return (1, complete, reasons,
+                "quantum_vulnerable_found" if complete else
+                "quantum_vulnerable_found_and_inventory_incomplete")
+    if not complete:
+        return 2, False, reasons, "inventory_incomplete"
+    return 0, True, reasons, "no_quantum_vulnerable_assets_found"
+
+
 def inventory(root: str | Path, now=None,
               expiring_within_days: int = 30) -> dict:
     root = Path(root)
@@ -3563,6 +3623,9 @@ def inventory(root: str | Path, now=None,
     malformed_der_files: dict[str, int] = {}
     files_scanned = 0
     files_failed: list[str] = []
+    # A missing target rglobs to zero files and used to exit a
+    # false-clean 0 (a mistyped CI path read as an empty tree).
+    target_not_found = not root.exists()
     for path in paths:
         source = (str(path.relative_to(root))
                   if root.is_dir() else path.name)
@@ -3570,6 +3633,9 @@ def inventory(root: str | Path, now=None,
             try:
                 raw = path.read_bytes()
             except OSError:
+                # Unreadable is not evaluated: name it like any
+                # other per-file failure, never skip silently.
+                files_failed.append(source)
                 continue
             if raw.startswith(_KRL_MAGIC):
                 files_scanned += 1
@@ -3663,7 +3729,7 @@ def inventory(root: str | Path, now=None,
     vulnerable = sum(1 for a in assets if a["quantum_vulnerable"] is True)
     pqc = sum(1 for a in assets if a["quantum_vulnerable"] is False)
     unknown = sum(1 for a in assets if a["quantum_vulnerable"] is None)
-    return {
+    report = {
         "target": str(root),
         "evaluated_at": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expiring_within_days": expiring_within_days,
@@ -3671,6 +3737,11 @@ def inventory(root: str | Path, now=None,
         "assets": assets,
         "summary": {"total": len(assets), "quantum_vulnerable": vulnerable,
                     "post_quantum": pqc, "unknown": unknown,
+                    "unknown_algorithm_assets": sum(
+                        1 for a in assets
+                        if a["quantum_vulnerable"] is None
+                        and a.get("kind") not in
+                        ("sshd-config", "ssh-krl")),
                     "private_key_blocks_skipped": private_skipped,
                     "certificates_expired": sum(
                         1 for a in assets
@@ -3834,6 +3905,7 @@ def inventory(root: str | Path, now=None,
                     "malformed_ssh_lines":
                         pem_stats.get("malformed_ssh_lines", {}),
                     "files_failed": files_failed,
+                    "target_not_found": target_not_found,
                     "post_processing_failures":
                         post_processing_failures},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
@@ -3915,14 +3987,40 @@ def inventory(root: str | Path, now=None,
                   "(malformed_ssh_lines / files_failed / "
                   "post_processing_failures), and annotations "
                   "from a failed stage may be partial. "
-                  "Private-key blocks are counted, never parsed.",
+                  "Private-key blocks are counted, never parsed. "
+                  "Exit code: 0 only when no quantum-vulnerable "
+                  "asset was found and the inventory is complete "
+                  "(summary.inventory_complete); 1 when vulnerable "
+                  "assets were found (even if also incomplete); 2 "
+                  "when nothing vulnerable was found but inputs "
+                  "were malformed/unhandled/failed or assets are "
+                  "unknown, so clean is unproven "
+                  "(summary.incomplete_reasons / exit_reason). "
+                  "Exit 0 makes no claim about skipped private-key "
+                  "blocks, and expired/invalid findings on "
+                  "evaluated assets do not change the code.",
     }
+    code, complete, reasons, reason = exit_code_for_summary(
+        report["summary"])
+    report["summary"].update(
+        {"inventory_complete": complete,
+         "incomplete_reasons": reasons,
+         "exit_code": code, "exit_reason": reason})
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
+    import sys
 
-    p = argparse.ArgumentParser(
+    class _Parser(argparse.ArgumentParser):
+        # Usage errors exit 3 (operational), not argparse's 2,
+        # which here means incomplete inventory.
+        def error(self, message):
+            self.print_usage(sys.stderr)
+            self.exit(3, f"{self.prog}: error: {message}\n")
+
+    p = _Parser(
         description="Inventory X.509/SSH public-key assets and classify "
                     "them quantum-vulnerable vs post-quantum.")
     p.add_argument("target", help="File or directory to inventory")
@@ -3934,18 +4032,32 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cbom", dest="cbom_out",
                    help="Write CycloneDX 1.6 CBOM (certificate/key assets) here")
     args = p.parse_args(argv)
-    report = inventory(args.target, now=args.now,
-                       expiring_within_days=args.expiring_within_days)
-    if args.json_out:
-        Path(args.json_out).write_text(
-            json.dumps(report, indent=2), encoding="utf-8")
-    if args.cbom_out:
-        from .cbom import inventory_to_cbom
+    try:
+        report = inventory(args.target, now=args.now,
+                           expiring_within_days=args.expiring_within_days)
+        if args.json_out:
+            Path(args.json_out).write_text(
+                json.dumps(report, indent=2), encoding="utf-8")
+        if args.cbom_out:
+            from .cbom import inventory_to_cbom
 
-        Path(args.cbom_out).write_text(
-            json.dumps(inventory_to_cbom(report), indent=2), encoding="utf-8")
+            Path(args.cbom_out).write_text(
+                json.dumps(inventory_to_cbom(report), indent=2),
+                encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        # Operational error (bad --now, unwritable output): exit 3,
+        # never a traceback exiting 1 that reads as "vulnerable".
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
     print(json.dumps({"files_scanned": report["files_scanned"],
                       **report["summary"]}, indent=2))
+    summary = report["summary"]
+    print(f"exit_code={summary['exit_code']} "
+          f"exit_reason={summary['exit_reason']} "
+          f"inventory_complete={summary['inventory_complete']}"
+          + (f" incomplete_reasons="
+             f"{','.join(summary['incomplete_reasons'])}"
+             if summary["incomplete_reasons"] else ""))
     for asset in report["assets"]:
         flag = {True: "VULNERABLE", False: "PQC", None: "UNKNOWN"}[
             asset["quantum_vulnerable"]]
@@ -3962,7 +4074,7 @@ def main(argv: list[str] | None = None) -> int:
               f"{validity:14} {chain:12} {signature:18} {ca:9} "
               f"{constraint:12} {revocation:34} {trust:28} "
               f"{asset['file']}")
-    return 1 if report["summary"]["quantum_vulnerable"] else 0
+    return report["summary"]["exit_code"]
 
 
 if __name__ == "__main__":

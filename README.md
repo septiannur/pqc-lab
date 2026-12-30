@@ -268,8 +268,38 @@ share should negotiate hybrid.
 
 ```bash
 PYTHONPATH=src python3 -m pqc_lab.key_inventory /path/to/tree --json keys.json
-# exit 1 = quantum-vulnerable assets found, 0 = none, summary on stdout
+# summary on stdout; exit codes below
 ```
+
+Exit codes (iteration 51, backlog #53):
+
+| Code | Meaning |
+|---|---|
+| 0 | No quantum-vulnerable asset found **and** the inventory is complete (`summary.inventory_complete: true`) |
+| 1 | Quantum-vulnerable assets found (also when the inventory is additionally incomplete) |
+| 2 | Nothing quantum-vulnerable found, but the inventory is incomplete — "clean" is unproven |
+| 3 | Operational/usage error (bad `--now`, unwritable output, bad arguments); no inventory verdict |
+
+Incomplete means some input was not evaluated or not classified:
+`files_failed`, `malformed_pem_blocks`, `malformed_der_files`,
+`malformed_ssh_lines`, `post_processing_failures` or
+`unhandled_pem_labels` non-empty, a missing target
+(`target_not_found`), or assets whose quantum vulnerability is
+unknown (an unmapped OID could be classical, so unknown never
+reads as clean; `summary.unknown_algorithm_assets` counts these,
+excluding non-key assets like sshd-config/KRL whose
+`quantum_vulnerable: null` means not-applicable). `summary.incomplete_reasons` names the signals
+and `summary.exit_reason` / `summary.exit_code` mirror the code,
+so CI never has to guess. Compatibility: consumers checking
+`!= 0` were and stay safe; consumers checking `== 1` for
+"vulnerable" are unchanged, because a vulnerable tree still exits
+1 even when also incomplete — the only change is that trees which
+previously exited a false 0 now exit 2. Private-key blocks are
+counted, never parsed, by design and do not by themselves make
+the inventory incomplete; exit 0 makes no claim about a skipped
+block's algorithm. Expired/not-yet-valid certificates and invalid
+signatures are findings on evaluated assets and do not change
+the exit code.
 
 Stdlib-only DER/SSH parsing: X.509 certificates (subject/issuer names,
 validity bounds + expiry status vs an injectable clock

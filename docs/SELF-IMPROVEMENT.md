@@ -414,13 +414,20 @@ Every iteration records, before implementation:
     starts beyond year 9999, KRL generated epoch same treatment,
     per-line/per-file/per-stage guards counted/named in the
     summary, suite 218/218. Issue #10 items 1-7 all done.)
-53. Exit code false-clean (adversarial review iteration 49):
+53. ~~Exit code false-clean (adversarial review iteration 49):
     `key_inventory` exits 0 when nothing quantum-vulnerable was
     found even if `files_failed` / `malformed_*` /
     `post_processing_failures` are non-empty, so a CI consumer can
     read an incomplete inventory as clean. Metric: fixture with
     only malformed inputs exits non-zero (or a distinct code),
-    clean tree still 0.
+    clean tree still 0.~~ Done 2026-12-31 (iteration 51; distinct
+    exit 2 for incomplete -- malformed/unhandled/failed inputs,
+    missing target, unknown-vulnerability assets -- exit 1 still
+    wins when vulnerable assets are found so `== 1` consumers are
+    unchanged, `summary.inventory_complete` / `incomplete_reasons`
+    / `exit_code` / `exit_reason` explicit, private-key skips and
+    expired/invalid findings do not change the code, suite
+    246/246).
 54. Unbounded RSA/DSA exponent in signature verification
     (adversarial review iteration 49): a crafted CA key with a
     huge mpint exponent makes `pow(sig, e, n)` burn unbounded CPU
@@ -484,8 +491,10 @@ Every iteration records, before implementation:
     algorithms are never read, so a container with no embedded
     certificate -- envelopedData, or signedData carrying only
     signerInfos -- inventories as one unknown container and a tree
-    holding only that exits 0 even when every algorithm inside is
-    classical. An embedded certificate in signedData that fails to
+    holding only that exited 0 even when every algorithm inside is
+    classical (since iteration 51 the unknown container exits 2
+    as incomplete, so it no longer reads clean; the algorithms
+    inside are still unevaluated). An embedded certificate in signedData that fails to
     parse is also skipped silently inside the container (not
     counted anywhere; `embedded_certificates` counts only the
     ones that parsed), unlike malformed PEM/DER inputs since
@@ -495,3 +504,56 @@ Every iteration records, before implementation:
     a classical-only container cannot read clean; malformed
     embedded certificates counted in the summary; containers with
     embedded certificates unaffected.
+59. Scanner exit-code false-clean (found iteration 51 while
+    closing #53): `scanner.main` always returns 0 -- including a
+    0-file scan (score null since the issue #10 fix, but still
+    exit 0), unreadable files silently skipped (`except OSError:
+    continue`, no summary trace), and `unparsed_manifests`
+    non-empty. Unlike `key_inventory` it never had a findings
+    exit code, so the contract needs a decision first (findings
+    vs incomplete vs both, mirroring #53's 0/1/2 or not), then
+    unreadable files counted/named. `tls_check` already has a
+    distinct error code (2) and `cbom` has no CLI; neither shares
+    the pattern. Metric: 0-file and unreadable-only scans exit
+    non-zero (or a distinct code), clean scanned tree still 0,
+    documented compatibility for `!= 0` / `== 1` consumers.
+60. Exit policy for evaluated-but-bad findings (decision deferred
+    in iteration 51): expired/not-yet-valid certificates, invalid
+    signatures, revoked assets and private-key-only trees exit 0
+    when nothing quantum-vulnerable is found, because they are
+    findings on evaluated assets (or, for private blocks, skipped
+    by design and counted), not incompleteness. Whether CI should
+    fail on them -- a distinct code, an opt-in strict flag, or
+    documented status quo -- is a policy decision, not a bug fix.
+    Metric: decision recorded with a fixture per finding class;
+    default behaviour unchanged unless the decision says so.
+61. Certificate signature algorithm not in the vulnerability
+    verdict (adversarial review of iteration 51): a certificate's
+    `quantum_vulnerable` comes from the subject SPKI only, so an
+    ML-DSA-65 certificate signed with sha256WithRSAEncryption
+    inventories post-quantum and exits 0, and an unmapped
+    signature OID never reads unknown -- unlike CSR (iteration
+    43) and CRL (iteration 50), which combine subject/signature
+    via `_signature_vulnerable`. Trailing DER after the first
+    SEQUENCE in a `PUBLIC KEY`/`CERTIFICATE` PEM block is likewise
+    unchecked (an ML-DSA SPKI followed by an Ed25519 SPKI in one
+    block reads as one clean asset). Fixing this changes
+    classification counts, CBOM and `tls_check` peer-certificate
+    verdicts, so it needs its own iteration, not a fold into #53.
+    Metric: PQC-subject/classical-signature certificate vulnerable
+    (subject/signature verdicts recorded separately like CSR),
+    unknown signature OID unknown, trailing DER counted malformed,
+    matching PQC/PQC and classical/classical certificates
+    unchanged.
+62. Uncounted scope exclusions vs `inventory_complete`
+    (adversarial review of iteration 51): assets under skip dirs
+    inside the tree (`.git`/`node_modules`/`__pycache__`/`.venv`/
+    `venv`), broken symlinks, and SSH lines of unknown type (or
+    known type with a too-short blob / malformed options prefix)
+    leave no summary trace, so a tree holding only those exits 0
+    with `inventory_complete: true`. Related silent paths are
+    already backlogged: malformed KRL (#55), orphan PEM
+    delimiters (#56), binary non-DER files incl. `.p12` (#57).
+    Metric: each exclusion either counted in the summary (and
+    then incomplete under #53) or explicitly documented as out
+    of scope in the exit-code contract, with a fixture per class.
