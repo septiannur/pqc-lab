@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .manifests import is_manifest_path, manifest_pattern_scanned
 from .scanner import PATTERNS, is_scannable_path
 
 LABELS = [algo for algo, _sev, _rec, _pat in PATTERNS]
@@ -30,6 +31,14 @@ LABELS = [algo for algo, _sev, _rec, _pat in PATTERNS]
 
 def predict(code: str, filename: str | None = None) -> set[str]:
     if filename is not None and not is_scannable_path(filename):
+        return set()
+    if (filename is not None and is_manifest_path(filename)
+            and not manifest_pattern_scanned(filename)):
+        # Declarative manifests belong to the manifest pass, not the
+        # pattern pass (issue #10 item 4), so pattern prediction
+        # mirrors scan(): a snippet in such a file counts as missed
+        # here. The corpus measures pattern detection; manifest
+        # dependency detection is measured by manifest fixtures.
         return set()
     found: set[str] = set()
     for line in code.splitlines():

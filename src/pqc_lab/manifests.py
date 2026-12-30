@@ -153,9 +153,97 @@ CONDA_KNOWN: dict[str, tuple[str, str, str]] = {
 
 MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "pipfile", "package.json", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pipfile.lock", "package-lock.json", "cargo.lock", "go.sum", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "composer.lock", "gemfile.lock", "composer.json", "gemfile", "directory.packages.props", "packages.config", "packages.lock.json", "project.assets.json", "directory.build.props", "directory.build.targets", "paket.dependencies", "paket.lock", "paket.references", "pubspec.yaml", "pubspec.lock", "package.swift", "package.resolved", "podfile", "podfile.lock", "environment.yml", "environment.yaml", "uv.lock"}  # plus *.versions.toml, *.gemspec, *.podspec/*.podspec.json, *.csproj/*.fsproj/*.vbproj, *.nuspec, *.paket.references
 
+# Suffix-matched manifest families (parser chosen by suffix in
+# _parser_for below). Kept next to MANIFEST_NAMES so the scanner's
+# pattern pass can leave every manifest-parser file to the manifest
+# pass alone (issue #10 item 4: one dependency, one finding).
+MANIFEST_SUFFIXES = (".versions.toml", ".gemspec", ".csproj", ".fsproj",
+                     ".vbproj", ".nuspec", ".paket.references",
+                     ".podspec.json", ".podspec")
+
+
+def is_manifest_path(path: str | Path) -> bool:
+    """True when a manifest parser owns this file name.
+
+    Name-based only. The scanner uses this to keep manifest files out
+    of the pattern pass, so e.g. ``rsa>=4.9`` in requirements.txt is
+    one manifest finding, not a pattern finding plus a manifest one,
+    and ``"integrity": "sha1-..."`` lines in package-lock.json do not
+    each become a legacy-hash finding. Trade-off, stated plainly:
+    crypto named in a manifest outside a dependency entry (a
+    package.json script, a pyproject comment) is not pattern-scanned.
+    """
+    name = Path(path).name.lower()
+    return (name in MANIFEST_NAMES or name.endswith(MANIFEST_SUFFIXES)
+            or (name.startswith("requirements")
+                and name.endswith(".txt")))
+
+
+# Manifests that are executed code/DSL, not declarations: a
+# Package.swift/Gemfile/Podfile/Gradle build script can call crypto
+# APIs directly, so excluding them from the pattern pass would be a
+# false-clean hole. They are pattern-scanned as well as
+# manifest-parsed; the scanner's family-overlap dedupe keeps a
+# dependency declaration on one line from counting twice.
+EXECUTABLE_MANIFEST_NAMES = {"package.swift", "gemfile", "podfile",
+                             "build.gradle", "build.gradle.kts"}
+EXECUTABLE_MANIFEST_SUFFIXES = (".gemspec", ".podspec")
+
+
+def manifest_pattern_scanned(path: str | Path) -> bool:
+    """True when this manifest file also goes through the pattern pass."""
+    name = Path(path).name.lower()
+    return (name in EXECUTABLE_MANIFEST_NAMES
+            or name.endswith(EXECUTABLE_MANIFEST_SUFFIXES))
+
 
 def _norm(name: str) -> str:
     return name.strip().lower().replace("_", "-")
+
+
+def _ecosystem_for(rel: str) -> str:
+    """Dependency ecosystem of a manifest path, for score dedupe.
+
+    The same dependency named by a manifest and its lockfile in one
+    directory is one exposure; the same name in another ecosystem or
+    directory is a separate one (issue #10 item 4).
+    """
+    name = Path(rel).name.lower()
+    if name.startswith("requirements") and name.endswith(".txt"):
+        return "python"
+    table = (
+        (("requirements.txt", "pyproject.toml", "pipfile", "pipfile.lock",
+          "poetry.lock", "uv.lock"), "python"),
+        (("package.json", "package-lock.json", "yarn.lock",
+          "pnpm-lock.yaml"), "npm"),
+        (("cargo.toml", "cargo.lock"), "cargo"),
+        (("go.mod", "go.sum"), "go"),
+        (("pom.xml", "build.gradle", "build.gradle.kts"), "jvm"),
+        (("composer.json", "composer.lock"), "php"),
+        (("gemfile", "gemfile.lock"), "ruby"),
+        (("directory.packages.props", "packages.config",
+          "packages.lock.json", "project.assets.json",
+          "directory.build.props", "directory.build.targets"), "nuget"),
+        (("paket.dependencies", "paket.lock", "paket.references"),
+         "paket"),
+        (("pubspec.yaml", "pubspec.lock"), "dart"),
+        (("package.swift", "package.resolved"), "swiftpm"),
+        (("podfile", "podfile.lock"), "cocoapods"),
+        (("environment.yml", "environment.yaml"), "conda"),
+    )
+    for names, ecosystem in table:
+        if name in names:
+            return ecosystem
+    for suffix, ecosystem in ((".versions.toml", "jvm"),
+                              (".gemspec", "ruby"),
+                              ((".csproj", ".fsproj", ".vbproj",
+                                ".nuspec"), "nuget"),
+                              (".paket.references", "paket"),
+                              ((".podspec.json", ".podspec"), "cocoapods")):
+        suffixes = suffix if isinstance(suffix, tuple) else (suffix,)
+        if name.endswith(suffixes):
+            return ecosystem
+    return "manifest"
 
 
 def _finding(name: str, rel: str, line: int, kind: str = "direct",
@@ -172,8 +260,11 @@ def _finding(name: str, rel: str, line: int, kind: str = "direct",
         "line": line,
         "snippet": f"dependency: {name}" + ("" if kind == "direct" else f" ({kind})"),
         "dependency_kind": kind,
+        "dependency": name,
+        "ecosystem": _ecosystem_for(rel),
         "recommendation": rec,
         "source": "manifest",
+        "context": "manifest",
     }
 
 
@@ -1640,6 +1731,33 @@ def scan_manifests(root: str | Path) -> list[dict]:
     return findings
 
 
+def _parser_for(filename: str):
+    """Manifest parser for a file name, or None (see is_manifest_path)."""
+    name = filename.lower()
+    parser = _PARSERS.get(name)
+    if parser is not None:
+        return parser
+    if name.startswith("requirements") and name.endswith(".txt"):
+        return _parse_requirements
+    # Keyed by MANIFEST_SUFFIXES, the same tuple is_manifest_path
+    # uses, so the two cannot drift apart.
+    by_suffix = {
+        ".versions.toml": _parse_version_catalog,
+        ".gemspec": _parse_gemspec,
+        ".csproj": _parse_dotnet_project,
+        ".fsproj": _parse_dotnet_project,
+        ".vbproj": _parse_dotnet_project,
+        ".nuspec": _parse_nuspec,
+        ".paket.references": _parse_paket_references,
+        ".podspec.json": _parse_podspec_json,
+        ".podspec": _parse_podspec,
+    }
+    for suffix in MANIFEST_SUFFIXES:
+        if name.endswith(suffix):
+            return by_suffix[suffix]
+    return None
+
+
 def _scan_manifests(root: str | Path) -> tuple[list[dict], set[str]]:
     """Manifest findings plus the relative paths of files actually read.
 
@@ -1656,24 +1774,7 @@ def _scan_manifests(root: str | Path) -> tuple[list[dict], set[str]]:
         relative = path.relative_to(root)
         if any(part in SKIP_DIRS for part in relative.parts):
             continue
-        parser = _PARSERS.get(path.name.lower())
-        if parser is None and path.name.lower().endswith(".versions.toml"):
-            parser = _parse_version_catalog
-        if parser is None and path.name.lower().endswith(".gemspec"):
-            parser = _parse_gemspec
-        if parser is None and path.name.lower().endswith(
-                (".csproj", ".fsproj", ".vbproj")):
-            parser = _parse_dotnet_project
-        if parser is None and path.name.lower().endswith(".nuspec"):
-            parser = _parse_nuspec
-        if parser is None and path.name.lower().endswith(
-                ".paket.references"):
-            parser = _parse_paket_references
-        if parser is None and path.name.lower().endswith(
-                ".podspec.json"):
-            parser = _parse_podspec_json
-        if parser is None and path.name.lower().endswith(".podspec"):
-            parser = _parse_podspec
+        parser = _parser_for(path.name)
         if not parser or not path.is_file():
             continue
         try:

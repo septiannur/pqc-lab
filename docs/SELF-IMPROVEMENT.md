@@ -355,3 +355,13 @@ Every iteration records, before implementation:
     corpus_eval, every corpus snippet names its file, corpus
     67 -> 73 snippets / 15 languages, precision 0.912 / recall
     1.000 measured through the filter, suite 170/170).
+49. ~~Readiness score saturation + double-counting (issue #10
+    item 4): linear score floored at 0 from nine high findings;
+    pattern+manifest double-counted dependencies, lockfile sha1
+    integrity lines each counted, .md mentions scored like code.~~
+    Done 2026-12-30 (iteration 46; manifest files pattern-excluded
+    via shared `is_manifest_path`, one dependency = one finding,
+    manifest+lockfile same directory/ecosystem = one scoring unit,
+    .md mentions capped at penalty 4/file with severity unchanged,
+    score `round(100/(1+penalty/60))` — 1 high 83, 9 high 36,
+    90 high 5 — formula + score_version 2 published in every report, executable manifests/scripts pattern-scanned, unparseable manifests fall back and are reported, documentation excluded from CBOM components, suite 185/185).

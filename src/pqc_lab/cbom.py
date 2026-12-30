@@ -390,7 +390,15 @@ def to_cbom(report: dict, *, timestamp: str | None = None,
     components; algorithm components are deduplicated by name.
     """
     grouped: dict[str, list[dict]] = {}
+    documentation_excluded = 0
     for finding in report.get("findings", []):
+        if finding.get("context") == "documentation":
+            # A .md mention is not a cryptographic asset in use
+            # (issue #10 item 4): listing it as an RSA component
+            # would claim an asset the scan never saw. Counted in
+            # metadata below so the exclusion is visible, not silent.
+            documentation_excluded += 1
+            continue
         grouped.setdefault(finding["algorithm"], []).append(finding)
 
     components = []
@@ -446,7 +454,10 @@ def to_cbom(report: dict, *, timestamp: str | None = None,
                            if report.get("readiness_score") is None
                            else str(report.get("readiness_score", "")))},
                 {"name": "pqc-lab:caveat", "value": str(report.get("caveat", ""))},
-            ] + ([{"name": "pqc-lab:key-inventory-summary",
+            ] + ([{"name": "pqc-lab:documentation-findings-excluded",
+                   "value": str(documentation_excluded)}]
+                 if documentation_excluded else [])
+            + ([{"name": "pqc-lab:key-inventory-summary",
                    "value": ", ".join(
                        f"{k}={v}" for k, v in
                        inventory.get("summary", {}).items())},
