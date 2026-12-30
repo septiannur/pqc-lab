@@ -374,5 +374,15 @@ Every iteration records, before implementation:
     supported-not-selected, pre-standard group on the second probe
     never counts, suite 194/194; live second-probe run from a direct
     network still wanted -- maintainer VM measures its egress proxy).
-51. Web3 cost model EIP-7623 calldata floor (issue #10 item 6).
+51. ~~Web3 cost model EIP-7623 calldata floor (issue #10 item 6):
+    report priced calldata only at the standard 16 gas/non-zero byte,
+    missing the floor branch live since Pectra.~~ Done 2026-12-30
+    (iteration 48; both branches reported -- ML-DSA-65 delta vs ECDSA
+    +51,904 standard / +129,760 floor, crossover execution gas
+    79,416, capacity 566 vs 226 txs per 30M block calldata-only --
+    with the floor stated as binding only below the crossover, so a
+    verifying contract transaction plausibly stays standard-priced;
+    pre-existing field names keep standard values, `*_floor` fields
+    added, `--execution-gas` shows the binding branch, suite 206/206.
+    Estimation model, not a live measurement; EIP-7976 not modeled).
 52. SSH certificate date handling (issue #10 item 7).

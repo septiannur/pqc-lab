@@ -173,17 +173,34 @@ measurement/demo only**, never for production traffic.
 PYTHONPATH=src python3 -m pqc_lab.web3_cost --gas-price-gwei 5
 ```
 
-Byte-exact migration cost vs ECDSA/secp256k1 (65-byte signature): ML-DSA-65
-(3309 B) adds +51,904 calldata gas/tx (51× the bytes), SLH-DSA-SHA2-128s
-(7856 B) +124,656 gas (121×). At low gas prices the per-tx delta is small
-(~0.00026 ETH at an illustrative 5 gwei for ML-DSA-65); the binding
-constraint is block capacity — signature calldata alone caps a 30M-gas
-block at ~566 ML-DSA-65 txs vs ~28,846 ECDSA txs. Gas/ETH prices are
-scenario parameters, never live claims; verification gas is not modeled
-(no ML-DSA/SLH-DSA precompile on Ethereum mainnet today), and L2
-data-availability cost is left as `delta_bytes × your rollup's per-byte
-fee`. `--include-public-key` models account-abstraction flows that must
-post the public key too.
+Byte-exact migration cost vs ECDSA/secp256k1 (65-byte signature), priced
+under both Ethereum calldata regimes since
+[EIP-7623](https://eips.ethereum.org/EIPS/eip-7623) (Final, live in
+Pectra since 2025-05-07): with `tokens = zero_bytes + 4×nonzero_bytes`,
+`tx.gasUsed = 21000 + max(4×tokens + execution_gas, 10×tokens)`. The
+standard branch charges 16 gas/non-zero byte; the floor branch charges
+40, and binds only when execution gas (after refunds) is below
+`6×tokens` — for a posted ML-DSA-65 signature (3309 B) that crossover is
+79,416 gas. So ML-DSA-65 adds +51,904 calldata gas/tx (51× the bytes) in
+a transaction that executes enough — plausibly one that verifies the
+signature in a contract — but +129,760 in a data-posting transaction
+that verifies nothing; SLH-DSA-SHA2-128s (7856 B) adds +124,656 /
++311,640. The report gives both prices and the crossover per scheme
+rather than picking one; `--execution-gas N` shows which branch binds at
+your measured execution gas. At low gas prices the per-tx delta is small
+(~0.00026 ETH standard / ~0.00065 ETH floor at an illustrative 5 gwei
+for ML-DSA-65); the binding constraint is block capacity — signature
+calldata alone caps a 30M-gas block at ~566 ML-DSA-65 txs standard /
+~226 floor-bound, vs ~28,846 / ~11,538 ECDSA (calldata-only upper
+bounds; intrinsic and execution gas excluded, so real blocks fit
+fewer). The model prices signature bytes as if posted in calldata
+(contract wallets / account abstraction; a plain EOA signature is not
+calldata). Gas/ETH prices are scenario parameters, never live claims —
+this is an estimation model, not a live measurement; verification gas
+is not modeled (no ML-DSA/SLH-DSA precompile on Ethereum mainnet
+today), and L2 data-availability cost is left as `delta_bytes × your
+rollup's per-byte fee`. `--include-public-key` models
+account-abstraction flows that must post the public key too.
 
 ### 5. TLS endpoint check — does a server select hybrid key exchange?
 

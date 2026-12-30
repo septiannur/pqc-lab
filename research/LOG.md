@@ -3,6 +3,47 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 48: web3_cost EIP-7623 calldata floor (issue #10 item 6)
+- Hypothesis: the web3 cost model underprices data-posting PQC
+  transactions because it only knows the standard 16 gas/non-zero
+  calldata byte, missing the EIP-7623 floor branch.
+- Source: EIP-7623 (Final, eips.ethereum.org/EIPS/eip-7623):
+  STANDARD_TOKEN_COST 4, TOTAL_COST_FLOOR_PER_TOKEN 10,
+  tokens = zero_bytes + 4*nonzero_bytes,
+  tx.gasUsed = 21000 + max(4*tokens + execution_gas_used
+  + creation_term, 10*tokens), execution_gas_used after refunds.
+  EIP-7600 lists it in Pectra; mainnet activation epoch 364032,
+  2025-05-07 (ethereum.org Pectra page). Floor per byte: 10 zero /
+  40 non-zero, vs standard 4/16.
+- Metric: issue #10 figures recomputed from the formula; both
+  branches, crossover, and capacity bounds exact in tests; full
+  suite; backward-compatible field names.
+- Result: PASS -- all issue figures verified exact: ML-DSA-65
+  (3309 B) delta vs ECDSA +51,904 standard / +129,760 floor,
+  566 vs 226 txs per 30M block on the calldata-only basis the model
+  already used (intrinsic/execution excluded -- an upper bound,
+  now stated), floor binds iff execution gas < 79,416 (= 6*tokens;
+  at equality a tie, above it standard). Report now carries both
+  prices per scheme (`*_floor` fields; old names keep standard
+  values), `floor_crossover_execution_gas`, and optional
+  `--execution-gas` placing a transaction on its branch -- a
+  contract-verifying transaction plausibly exceeds the crossover
+  and stays at 16 gas/B, so the floor does not replace the standard
+  price. Adversarial cases covered: posted ECDSA itself floor-bound
+  below 1,560 execution gas, straddling execution gas (delta between
+  the two branch deltas), contract-creation term lowering/negating
+  the crossover, zero bytes, empty calldata, NaN/inf/negative
+  rejection. Suite 206/206 (12 new).
+- Caveats: estimation model, not a live measurement; verification
+  gas still unmodeled (no mainnet ML-DSA/SLH-DSA precompile), so
+  which branch a real verifying transaction lands on awaits a
+  measured execution-gas number from a contributor; signature bytes
+  priced as if posted in calldata (plain EOA signatures are not
+  calldata); other calldata/access-list charges excluded and stated.
+  EIP-7976 (higher floor) not modeled -- not verified live from a
+  primary source in this run, so not claimed.
+- Evaluation: 2026-12-30, same run.
+
 ## 2026-12-30 — Iteration 47: tls_check hybrid-support second probe (issue #10 item 5)
 - Hypothesis: the first probe's X25519-only key share makes
   key-share-preferring servers (draft-davidben-tls-key-share-
