@@ -299,22 +299,41 @@ fingerprint over the certificate bytes only), PKCS#1
 (vulnerable when the subject key or the classical
 proof-of-possession signature is classical; the CSR signature is
 not verified here), `X509 CRL` blocks (the CA signature algorithm
-decides; the CRL signature is not verified here), `DH PARAMETERS`
+decides; the CRL signature is not verified here; the inner
+`tbsCertList.signature` must equal the outer `signatureAlgorithm`
+as a whole AlgorithmIdentifier including parameters -- RFC 5280
+5.1.1.2 -- or the CRL is counted malformed, never classified by
+the outer OID alone, so a classical inner signature cannot hide
+behind a post-quantum outer claim), `DH PARAMETERS`
 and `EC PARAMETERS` blocks (an unmapped EC curve OID stays
 unknown), and `PKCS7` containers (embedded signedData certificates
 inventoried as certificates, embedded CRLs counted not parsed,
-signerInfos not evaluated). PEM labels without a parser and
-malformed handled-label blocks are counted by label in the summary
+signerInfos not evaluated). PEM labels without a parser --
+hyphenated, lowercase and underscore labels included, since label
+capture is looser than the handled-label match, which stays exact
+(a lowercase `certificate` block is counted, not parsed) -- and
+malformed handled-label blocks (including a block whose END label
+differs from its BEGIN label, which never swallows the next block)
+are counted by label in the summary
 (`unhandled_pem_labels` / `malformed_pem_blocks`), never silently
-dropped. SSH certificate/KRL epochs outside the representable
+dropped; hyphenated private-key labels (`PRIVATE-KEY`,
+`private_key`, ...) are counted as skipped private blocks and
+never parsed. SSH certificate/KRL epochs outside the representable
 calendar range are kept as raw epochs (`valid_after_epoch` /
 `valid_before_epoch` / `generated_epoch`) with a note and no
 invented date, validity still compared exactly on the epoch; one
 malformed SSH line, file or cross-asset stage cannot end the
 inventory — each is counted/named in the summary
 (`malformed_ssh_lines` / `files_failed` /
-`post_processing_failures`). DER-binary `.der`/`.cer`/`.crt`
-files (one whole-file SEQUENCE only), OpenSSH public-key lines
+`post_processing_failures`). DER-binary
+`.der`/`.cer`/`.crt`/`.crl`/`.p7b`/`.p7c` files (one whole-file
+SEQUENCE only, identified structurally as certificate, PKCS#7
+container with embedded certificates, CRL or SPKI in that order --
+a v1 certificate is never read as a CRL, a CSR never as a CRL, and
+no `pem_label` is invented for a DER file; PEM text in a DER-named
+file still goes through the text path, and a DER-named file that
+parses as nothing recognised, private-key DER included, is counted
+per suffix in `malformed_der_files`), OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) and OpenSSH certificates
 (`*-cert-v01@openssh.com`, incl. `@cert-authority` known_hosts lines:
 user/host type, serial, key ID, principals, validity window,

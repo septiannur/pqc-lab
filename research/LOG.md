@@ -3,6 +3,74 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 50: DER-binary CRL/PKCS#7 + hyphenated PEM labels (backlog #47)
+- Hypothesis: DER-binary CRL/PKCS#7 files (`.crl`/`.p7b`/`.p7c`)
+  and PEM labels outside `[A-Z0-9 ]` are invisible to the key
+  inventory, so a tree holding only those reads clean.
+- Metric: labeled-fixture recall per suffix/label, malformed
+  rejected and counted, live OpenSSL tree before/after, full
+  suite.
+- Result: PASS -- reproduced first on a live OpenSSL tree (DER
+  CRL, DER PKCS#7 signedData as both `.p7b` and `.p7c`, PEM CRL,
+  PEM certificate, private key, `FOO-BAR KEY` PEM block): before,
+  2 assets and the hyphenated label uncounted; after, 7 assets
+  (DER CRL, 2 PKCS#7 containers with embedded RSA certificates
+  validity-evaluated, PEM CRL, PEM certificate), private key
+  counted skipped, `FOO-BAR KEY` counted in
+  `unhandled_pem_labels`, exit 1. DER-named files are now always
+  tried as DER (the old NUL-byte test lost small DER files with no
+  NUL in the first 4096 bytes) and identified structurally in the
+  order certificate -> PKCS#7 -> CRL -> SPKI: a v1 certificate
+  fits the CRL outer shape and must win as a certificate, a CRL
+  never parses as a certificate, a PKCS#7 ContentInfo starts with
+  an OID where the others require a SEQUENCE, and a PKCS#10 CSR
+  is kept out of the CRL parser by requiring `thisUpdate`
+  (RFC 5280: not OPTIONAL; a CSR carries attributes [0] there).
+  A PKCS#7 container with an unrecognised content-type OID is
+  accepted only on `.p7b`/`.p7c` names (suffix as evidence, like
+  a `PKCS7` PEM label), never guessed from a generic `.der` name.
+  DER assets carry no `pem_label` (no label invented; same
+  convention DER certificates already followed), PEM text in a
+  DER-named file still goes through the text path, and a
+  DER-named file that parses as nothing recognised -- private-key
+  DER included, never parsed -- is counted per suffix in the new
+  summary field `malformed_der_files`, closing the DER half of
+  backlog #55 (malformed KRL remains). PEM label capture is
+  looser than RFC 7468 section 3 for counting (hyphens, lowercase,
+  underscores) while handled labels still match exactly, so a
+  lowercase `certificate` block is counted unhandled, not parsed;
+  hyphenated/underscore private-key labels are counted skipped
+  and never parsed; a block whose END label differs from its
+  BEGIN label is counted malformed and cannot swallow the next
+  block. CBOM shape unchanged (CRL/PKCS#7 `other`, no invented
+  algorithm or PEM-label property; embedded certificate a
+  certificate component). Adversarial review before merge found
+  F1: `_crl_asset` read only the outer `signatureAlgorithm` OID,
+  so a CRL with a classical inner `tbsCertList.signature`
+  (sha256WithRSAEncryption) and an ML-DSA-44 outer field read
+  post-quantum with no warning, exit 0, on both the DER and PEM
+  paths -- reproduced first, then fixed: inner and outer must be
+  the same algorithm identifier (RFC 5280 5.1.1.2/5.1.2.2),
+  compared as the whole AlgorithmIdentifier including parameters
+  (RSA-PSS parameters are part of the identifier; NULL-vs-absent
+  is a different identifier), and a mismatch is counted malformed
+  (`malformed_der_files` / `malformed_pem_blocks`), never
+  classified by either side. Matching CRLs are unaffected,
+  including v1 (no version) and OpenSSL's NULL-parameter form:
+  the live tree still reads 7 assets, quantum_vulnerable 5,
+  exit 1. Suite 234/234 (16 new). New backlog #56 (orphan PEM
+  BEGIN/END lines and punctuation labels still uncounted;
+  expanded after review with silent delimiter/whitespace variants
+  and substring private-label misclassification) and #57 (PKCS#12
+  `.p12`/`.pfx` silently skipped; expanded to `.p7`/`.p7s`/`.p7m`/
+  `.csr` suffixes and CSR/DH/RSA-PKCS#1/EC-parameter DER forms
+  that are only counted malformed, not assets), plus #58 from the
+  review (PKCS#7 recipientInfo/signerInfo algorithms unevaluated
+  -- a classical-only container with no embedded certificate
+  exits 0 -- and malformed embedded signedData certificates
+  skipped silently inside the container).
+- Evaluation: 2026-12-30, same run.
+
 ## 2026-12-30 — Iteration 49: SSH out-of-range dates (issue #10 item 7)
 - Hypothesis: one well-formed SSH certificate with a uint64
   validity bound outside the representable calendar range ends the

@@ -342,11 +342,31 @@ Every iteration records, before implementation:
     non-minimal/truncated OID subidentifiers rejected, CBOM
     signature primitive + HashSLH level, no composite level claim,
     CBOM pinned-schema VALID, suite 158/158).
-47. DER-binary CRL/PKCS#7 files (`.crl`, `.p7b`, `.p7c`) and PEM
+47. ~~DER-binary CRL/PKCS#7 files (`.crl`, `.p7b`, `.p7c`) and PEM
     labels outside `[A-Z0-9 ]` (hyphenated labels never match the
     PEM regex) are still invisible: extend suffix/label coverage
     with the same count-never-guess rule. Metric: labeled-fixture
-    recall per suffix/label, malformed rejected.
+    recall per suffix/label, malformed rejected.~~ Done 2026-12-30
+    (iteration 50; DER-named files always tried as DER regardless
+    of NUL bytes -- a small CRL/PKCS#7 may hold none -- and
+    identified structurally certificate -> PKCS#7 -> CRL -> SPKI,
+    so a v1 certificate is never read as a CRL and a CSR (attributes
+    [0] where RFC 5280 requires thisUpdate) never as a CRL; PEM text
+    in a DER-named file still works; unparseable DER-named files,
+    private-key DER included, counted per suffix in
+    `malformed_der_files`, closing the DER half of #55; PEM label
+    capture loosened to hyphens/lowercase/underscores for counting
+    with handled labels still exact, hyphenated private-key labels
+    counted skipped and never parsed, END-label mismatch counted
+    malformed without swallowing the next block; live OpenSSL tree
+    2 -> 7 assets incl. DER CRL + 2 DER PKCS#7 containers with
+    embedded certificates and the hyphenated label counted, CBOM
+    components unchanged in shape; adversarial-review fix F1: a
+    CRL whose inner `tbsCertList.signature` differs from the outer
+    `signatureAlgorithm` -- whole AlgorithmIdentifier including
+    parameters, RFC 5280 5.1.1.2 -- is counted malformed on the DER
+    and PEM paths, never classified by the outer OID alone, suite
+    234/234).
 48. ~~Scanner file coverage (issue #10 item 3): `.php`/`.rb`/`.cs`/
     `.swift`/`.kt`/`.dart`/`.conf` and extensionless `sshd_config`/
     `ssh_config`/`.env` were never opened, and corpus evaluation
@@ -407,8 +427,71 @@ Every iteration records, before implementation:
     from a small file. Metric: exponent bit-length cap before
     verify, oversized reads unverifiable/invalid, real keys
     unaffected.
-55. Silent malformed KRL / unparseable DER files (adversarial
-    review iteration 49): `parse_krl -> None` and DER files that
-    do not parse leave no summary trace, unlike PEM/SSH lines
-    since iterations 43/49. Metric: counted in summary by kind,
-    valid files unaffected.
+55. Silent malformed KRL files (adversarial review iteration 49):
+    `parse_krl -> None` leaves no summary trace, unlike PEM/SSH
+    lines since iterations 43/49. (The DER half of this item --
+    DER files that do not parse -- was closed in iteration 50:
+    counted per suffix in `malformed_der_files`.) Metric: malformed
+    KRL counted in summary, valid KRLs unaffected.
+56. Orphan PEM delimiters and punctuation labels (found iteration
+    50): a `-----BEGIN ...-----` line with no matching END (or an
+    orphan END) is still uncounted -- the following block is no
+    longer swallowed, but the orphan itself leaves no summary
+    trace -- and labels containing punctuation other than hyphen/
+    underscore (RFC 7468 labelchar is any printable except hyphen
+    and space, e.g. `FOO.BAR`) still never match the PEM regex.
+    Adversarial review of iteration 50 found more silent variants
+    of the same class: a four-hyphen delimiter (`----BEGIN ...----`),
+    a tab after `BEGIN` or inside the label, two spaces before the
+    closing delimiter (`-----END LABEL  -----`; the regex allows
+    at most one), and a label starting with a hyphen all still
+    leave no summary trace. The same review found the private-key
+    label check misclassifies by substring: `NOTPRIVATE KEY` and
+    `PRIVATE KEYBOARD` are counted as skipped private blocks
+    (never parsed) because the normalised label merely contains
+    `PRIVATE KEY`, so a non-private block with such a label is
+    hidden in the skipped count instead of counted unhandled.
+    Metric: orphan BEGIN/END lines, punctuation labels and the
+    delimiter/whitespace variants above counted by label,
+    private-key detection on word boundaries (real private-key
+    labels still skipped, never parsed), handled blocks
+    unaffected.
+57. PKCS#12 files (`.p12`/`.pfx`) are binary with a non-DER suffix
+    and skipped silently; they usually bundle a private key with
+    certificates, so coverage needs a count-never-parse-private
+    design (container counted, embedded certificates inventoried
+    only if readable without decrypting private material).
+    Adversarial review of iteration 50 widened the same gap:
+    PKCS#7 files named `.p7`/`.p7s`/`.p7m` and CSR files named
+    `.csr` are likewise binary with a non-DER suffix and skipped
+    silently (a PEM `.csr` still works via the text path), and
+    DER forms whose PEM labels already have parsers -- PKCS#10 CSR,
+    DH parameters, RSA PKCS#1 public key, EC parameters -- are
+    only counted in `malformed_der_files` when they appear as DER
+    files, never inventoried as assets, because their bare DER
+    shapes are ambiguous without label/suffix evidence (a CSR fits
+    the CRL outer shape; DH/EC/RSA parameter SEQUENCEs fit other
+    shapes). Coverage needs the same evidence discipline: suffix
+    (`.csr`) or an unambiguous structural signature before a DER
+    shape is claimed as one of these assets, count-never-guess
+    otherwise. Metric: labeled-fixture recall per suffix
+    (`.p12`/`.pfx`/`.p7`/`.p7s`/`.p7m`/`.csr`) and per DER form,
+    no private material parsed, ambiguous DER still only counted.
+58. PKCS#7 algorithm-bearing fields are not evaluated (adversarial
+    review of iteration 50): an `envelopedData` container's
+    recipientInfo key-encryption algorithm (e.g. RSA key transport)
+    and a `signedData` container's signerInfo digest/signature
+    algorithms are never read, so a container with no embedded
+    certificate -- envelopedData, or signedData carrying only
+    signerInfos -- inventories as one unknown container and a tree
+    holding only that exits 0 even when every algorithm inside is
+    classical. An embedded certificate in signedData that fails to
+    parse is also skipped silently inside the container (not
+    counted anywhere; `embedded_certificates` counts only the
+    ones that parsed), unlike malformed PEM/DER inputs since
+    iterations 43/50. Metric: recipientInfo/signerInfo algorithms
+    classified (classical vulnerable, PQC not, unmapped unknown,
+    never guessed) or at minimum counted by OID in the summary so
+    a classical-only container cannot read clean; malformed
+    embedded certificates counted in the summary; containers with
+    embedded certificates unaffected.

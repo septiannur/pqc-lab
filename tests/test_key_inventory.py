@@ -78,6 +78,29 @@ def _cert_full(spki_der, issuer, validity, subject,
                 + _tlv(0x03, b"\x00\xff"))
 
 
+def _crl_der(sig_oid="1.2.840.113549.1.1.11", revoked=0):
+    issuer = _name([[("2.5.4.3", 0x0C, b"Test CA")]])
+    entries = b"".join(
+        _tlv(0x30, _tlv(0x02, bytes([i + 1]))
+             + _tlv(0x17, b"261201000000Z"))
+        for i in range(revoked))
+    tbs = _tlv(0x30, _tlv(0x02, b"\x01")
+               + _tlv(0x30, _oid(sig_oid)) + issuer
+               + _tlv(0x17, b"261229141303Z")
+               + _tlv(0x17, b"270128141303Z")
+               + (_tlv(0x30, entries) if revoked else b""))
+    return _tlv(0x30, tbs + _tlv(0x30, _oid(sig_oid))
+                + _tlv(0x03, b"\x00\xff"))
+
+
+def _pkcs7_signed_der(certs):
+    signed = _tlv(0x30, _tlv(0x02, b"\x01") + _tlv(0x31, b"")
+                  + _tlv(0x30, _oid("1.2.840.113549.1.7.1"))
+                  + _tlv(0xA0, b"".join(certs)) + _tlv(0x31, b""))
+    return _tlv(0x30, _oid("1.2.840.113549.1.7.2")
+                + _tlv(0xA0, signed))
+
+
 def _ssh_line(key_type, fields):
     blob = b""
     for field in [key_type.encode()] + fields:
@@ -1674,18 +1697,7 @@ class TestRemainingPemLabels(unittest.TestCase):
     """
 
     def _crl(self, sig_oid="1.2.840.113549.1.1.11", revoked=0):
-        issuer = _name([[("2.5.4.3", 0x0C, b"Test CA")]])
-        entries = b"".join(
-            _tlv(0x30, _tlv(0x02, bytes([i + 1]))
-                 + _tlv(0x17, b"261201000000Z"))
-            for i in range(revoked))
-        tbs = _tlv(0x30, _tlv(0x02, b"\x01")
-                   + _tlv(0x30, _oid(sig_oid)) + issuer
-                   + _tlv(0x17, b"261229141303Z")
-                   + _tlv(0x17, b"270128141303Z")
-                   + (_tlv(0x30, entries) if revoked else b""))
-        return _tlv(0x30, tbs + _tlv(0x30, _oid(sig_oid))
-                    + _tlv(0x03, b"\x00\xff"))
+        return _crl_der(sig_oid, revoked)
 
     def test_crl_classical_signature_vulnerable(self):
         assets, _ = inventory_text(
@@ -1732,11 +1744,7 @@ class TestRemainingPemLabels(unittest.TestCase):
         self.assertTrue(assets[0]["quantum_vulnerable"])
 
     def _pkcs7_signed(self, certs):
-        signed = _tlv(0x30, _tlv(0x02, b"\x01") + _tlv(0x31, b"")
-                      + _tlv(0x30, _oid("1.2.840.113549.1.7.1"))
-                      + _tlv(0xA0, b"".join(certs)) + _tlv(0x31, b""))
-        return _tlv(0x30, _oid("1.2.840.113549.1.7.2")
-                    + _tlv(0xA0, signed))
+        return _pkcs7_signed_der(certs)
 
     def test_pkcs7_embedded_certificates_inventoried(self):
         cert = _cert(_spki("1.2.840.113549.1.1.1"))
@@ -2184,3 +2192,457 @@ class TestSshOutOfRangeDatesIter49(unittest.TestCase):
         evaluate_validity(asset, self.NOW)
         self.assertNotIn("validity_status", asset)
         self.assertNotIn("days_until_expiry", asset)
+
+
+class TestDerBinaryAndHyphenLabelsIter50(unittest.TestCase):
+    """Iteration 50 (backlog #47): DER-binary CRL/PKCS#7 files
+    (.crl/.p7b/.p7c) and PEM labels outside [A-Z0-9 ] were invisible.
+    DER-named files are now tried as DER regardless of NUL bytes,
+    identified structurally (certificate, PKCS#7, CRL, SPKI), PEM
+    text in a DER-named file still works, unparseable DER-named
+    files are counted per suffix, and hyphenated/lowercase/
+    underscore PEM labels are counted (handled labels exact).
+    """
+
+    NOW = "2026-12-30T00:00:00Z"
+
+    def _expired_cert(self):
+        name = _name([[("2.5.4.3", 0x0C, b"leaf.example")]])
+        validity = _tlv(0x30, _tlv(0x17, b"250101000000Z")
+                        + _tlv(0x17, b"260101000000Z"))
+        return _cert_full(_spki("1.2.840.113549.1.1.1"), name,
+                          validity, name)
+
+    def test_der_crl_p7b_p7c_recall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "ca.crl").write_bytes(_crl_der(revoked=1))
+            Path(tmp, "bundle.p7b").write_bytes(
+                _pkcs7_signed_der([self._expired_cert()]))
+            Path(tmp, "bundle.p7c").write_bytes(_pkcs7_signed_der(
+                [_cert(_spki("1.2.840.113549.1.1.1"))]))
+            report = inventory(tmp, now=self.NOW)
+        by_file = {}
+        for asset in report["assets"]:
+            by_file.setdefault(asset["file"], []).append(asset)
+        self.assertEqual([a["kind"] for a in by_file["ca.crl"]],
+                         ["certificate-revocation-list"])
+        self.assertEqual(by_file["ca.crl"][0]["revoked_certificates"], 1)
+        for name in ("bundle.p7b", "bundle.p7c"):
+            self.assertEqual([a["kind"] for a in by_file[name]],
+                             ["pkcs7", "certificate"])
+            self.assertEqual(by_file[name][0]["embedded_certificates"], 1)
+            self.assertEqual(by_file[name][0]["content_type"],
+                             "signedData")
+        # Embedded certificate validity is evaluated like any cert.
+        self.assertEqual(by_file["bundle.p7b"][1]["validity_status"],
+                         "expired")
+        # A DER file has no PEM label; none is invented.
+        for asset in report["assets"]:
+            self.assertNotIn("pem_label", asset)
+        summary = report["summary"]
+        self.assertEqual(summary["certificate_revocation_lists"], 1)
+        self.assertEqual(summary["pkcs7_containers"], 2)
+        self.assertEqual(summary["certificates_expired"], 1)
+        self.assertEqual(summary["malformed_der_files"], {})
+        # CRL signature + 2 embedded RSA certs vulnerable; the two
+        # containers stay unknown.
+        self.assertEqual(summary["quantum_vulnerable"], 3)
+        self.assertEqual(summary["unknown"], 2)
+
+    def test_der_uppercase_suffix_and_no_nul_bytes(self):
+        # A small DER file may hold no NUL in its first 4096 bytes;
+        # the old NUL test routed it to the text path and lost it.
+        crl = _crl_der()[:-2] + b"\x01\xff"  # signature unused-bits
+        # signedData with no empty SETs (a zero length byte is a
+        # NUL) and no embedded certificates.
+        signed = _tlv(0x30, _tlv(0x02, b"\x01")
+                      + _tlv(0x31, _tlv(0x30, _oid("2.16.840.1.101.3.4.2.1")))
+                      + _tlv(0x30, _oid("1.2.840.113549.1.7.1"))
+                      + _tlv(0x31, _tlv(0x30, _tlv(0x02, b"\x01"))))
+        empty_bundle = _tlv(0x30, _oid("1.2.840.113549.1.7.2")
+                            + _tlv(0xA0, signed))
+        self.assertNotIn(b"\x00", crl)
+        self.assertNotIn(b"\x00", empty_bundle)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "CA.CRL").write_bytes(crl)
+            Path(tmp, "EMPTY.P7B").write_bytes(empty_bundle)
+            report = inventory(tmp, now=self.NOW)
+        kinds = {(a["file"], a["kind"]) for a in report["assets"]}
+        self.assertEqual(kinds, {("CA.CRL", "certificate-revocation-list"),
+                                 ("EMPTY.P7B", "pkcs7")})
+        self.assertEqual(report["summary"]["malformed_der_files"], {})
+
+    def test_malformed_der_counted_per_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "junk.crl").write_bytes(b"\x30\x03\x02\x01\x00junk")
+            Path(tmp, "junk.p7b").write_text("not a pkcs7\n")
+            Path(tmp, "junk.p7c").write_bytes(
+                _pkcs7_signed_der([_cert(_spki("1.3.101.112"))])[:10])
+            # Private-key DER (PKCS#8 shape): never an asset, but
+            # the file is counted, not silent.
+            Path(tmp, "priv.der").write_bytes(_tlv(
+                0x30, _tlv(0x02, b"\x00")
+                + _tlv(0x30, _oid("1.3.101.112"))
+                + _tlv(0x04, b"\x00" * 34)))
+            Path(tmp, "junk.der").write_bytes(_tlv(0x30, _tlv(0x02, b"\x01")))
+            Path(tmp, "empty.crt").write_bytes(b"")
+            Path(tmp, "good.pem").write_text(
+                _pem("CERTIFICATE", _cert(_spki("1.3.101.112"))))
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual([a["file"] for a in report["assets"]],
+                         ["good.pem"])
+        self.assertEqual(report["summary"]["malformed_der_files"],
+                         {".crl": 1, ".p7b": 1, ".p7c": 1,
+                          ".der": 2, ".crt": 1})
+        self.assertEqual(report["summary"]["private_key_blocks_skipped"], 0)
+
+    def test_pem_text_in_der_named_files_still_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.crt").write_text(
+                _pem("CERTIFICATE", _cert(_spki("1.3.101.112"))))
+            Path(tmp, "ca.crl").write_text(_pem("X509 CRL", _crl_der()))
+            Path(tmp, "bundle.p7b").write_text(_pem(
+                "PKCS7", _pkcs7_signed_der(
+                    [_cert(_spki("1.2.840.113549.1.1.1"))])))
+            Path(tmp, "key.cer").write_text(
+                _pem("PUBLIC KEY", _spki("1.3.101.112")))
+            report = inventory(tmp, now=self.NOW)
+        kinds = {(a["file"], a["kind"]) for a in report["assets"]}
+        self.assertEqual(kinds, {
+            ("cert.crt", "certificate"),
+            ("ca.crl", "certificate-revocation-list"),
+            ("bundle.p7b", "pkcs7"), ("bundle.p7b", "certificate"),
+            ("key.cer", "public-key")})
+        # PEM evidence keeps its label, unlike DER assets.
+        labels = {a["file"]: a.get("pem_label")
+                  for a in report["assets"] if a["kind"] != "certificate"
+                  or a["file"] == "bundle.p7b"}
+        self.assertEqual(labels["ca.crl"], "X509 CRL")
+        self.assertEqual(labels["bundle.p7b"], "PKCS7")
+        self.assertEqual(report["summary"]["malformed_der_files"], {})
+
+    def test_der_parser_order_no_misclassification(self):
+        empty = _tlv(0x30, b"")
+        # v1 certificate: serial INTEGER first, no [0] version --
+        # fits the CRL outer shape, must stay a certificate.
+        tbs = _tlv(0x30, _tlv(0x02, b"\x01")
+                   + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+                   + empty + empty + empty
+                   + _spki("1.2.840.113549.1.1.1"))
+        v1_cert = _tlv(0x30, tbs
+                       + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+                       + _tlv(0x03, b"\x00\xff"))
+        # PKCS#10 CSR: CRL outer shape, attributes [0] where a CRL
+        # requires thisUpdate -- must not be read as a CRL.
+        subject = _name([[("2.5.4.3", 0x0C, b"csr.example")]])
+        info = _tlv(0x30, _tlv(0x02, b"\x00") + subject
+                    + _spki("1.2.840.113549.1.1.1") + _tlv(0xA0, b""))
+        csr = _tlv(0x30, info + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+                   + _tlv(0x03, b"\x00\xff"))
+        # CRL without thisUpdate (RFC 5280 requires it): rejected
+        # on both the DER and PEM paths, counted on both.
+        issuer = _name([[("2.5.4.3", 0x0C, b"Test CA")]])
+        no_time_tbs = _tlv(0x30, _tlv(0x02, b"\x01")
+                           + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+                           + issuer)
+        no_time_crl = _tlv(
+            0x30, no_time_tbs + _tlv(0x30, _oid("1.2.840.113549.1.1.11"))
+            + _tlv(0x03, b"\x00\xff"))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "v1.der").write_bytes(v1_cert)
+            Path(tmp, "req.der").write_bytes(csr)
+            Path(tmp, "notime.crl").write_bytes(no_time_crl)
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual([(a["file"], a["kind"]) for a in report["assets"]],
+                         [("v1.der", "certificate")])
+        self.assertEqual(report["summary"]["malformed_der_files"],
+                         {".der": 1, ".crl": 1})
+        stats = {}
+        assets, _ = inventory_text(_pem("X509 CRL", no_time_crl),
+                                   "ca.crl", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(stats["malformed_pem_blocks"], {"X509 CRL": 1})
+
+    def test_der_structural_identification_across_suffixes(self):
+        # Identification is structural, so a misnamed file still
+        # inventories as what it is; a bare AlgorithmIdentifier
+        # SEQUENCE { OID, NULL } is only a PKCS#7 container when
+        # the .p7b suffix is the evidence (like a PKCS7 PEM label),
+        # never guessed from a generic .der name.
+        alg_id = _tlv(0x30, _oid("1.2.840.113549.1.1.1") + b"\x05\x00")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.p7b").write_bytes(
+                _cert(_spki("1.3.101.112")))
+            Path(tmp, "crl.p7c").write_bytes(_crl_der())
+            Path(tmp, "bundle.der").write_bytes(_pkcs7_signed_der(
+                [_cert(_spki("1.2.840.113549.1.1.1"))]))
+            Path(tmp, "crl.der").write_bytes(_crl_der())
+            Path(tmp, "alg.der").write_bytes(alg_id)
+            Path(tmp, "weird.p7b").write_bytes(alg_id)
+            report = inventory(tmp, now=self.NOW)
+        kinds = {(a["file"], a["kind"]) for a in report["assets"]}
+        self.assertEqual(kinds, {
+            ("cert.p7b", "certificate"),
+            ("crl.p7c", "certificate-revocation-list"),
+            ("bundle.der", "pkcs7"), ("bundle.der", "certificate"),
+            ("crl.der", "certificate-revocation-list"),
+            ("weird.p7b", "pkcs7")})
+        weird = [a for a in report["assets"]
+                 if a["file"] == "weird.p7b"][0]
+        self.assertEqual(weird["content_type"], "1.2.840.113549.1.1.1")
+        self.assertIsNone(weird["quantum_vulnerable"])
+        self.assertEqual(report["summary"]["malformed_der_files"],
+                         {".der": 1})
+
+    def test_der_crl_pkcs7_cbom(self):
+        from pqc_lab.cbom import inventory_to_cbom
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "ca.crl").write_bytes(_crl_der())
+            Path(tmp, "bundle.p7b").write_bytes(_pkcs7_signed_der(
+                [_cert(_spki("1.2.840.113549.1.1.1"))]))
+            report = inventory(tmp, now=self.NOW)
+        cbom = inventory_to_cbom(report, timestamp="2026-12-30T00:00:00Z")
+        by_ref = {c["bom-ref"]: c for c in cbom["components"]}
+        crl = [c for r, c in by_ref.items()
+               if r.startswith("crypto/certificate-revocation-list/")]
+        self.assertEqual(len(crl), 1)
+        self.assertEqual(
+            crl[0]["cryptoProperties"]
+            ["relatedCryptoMaterialProperties"]["type"], "other")
+        pkcs7 = [c for r, c in by_ref.items()
+                 if r.startswith("crypto/pkcs7/")]
+        self.assertEqual(len(pkcs7), 1)
+        self.assertNotIn(
+            "algorithmRef",
+            pkcs7[0]["cryptoProperties"]
+            ["relatedCryptoMaterialProperties"])
+        certs = [c for r, c in by_ref.items()
+                 if r.startswith("crypto/certificate/")
+                 and "subject-key" not in r]
+        self.assertEqual(len(certs), 1)
+        # No invented PEM label anywhere in the CBOM properties.
+        prop_names = {p["name"] for c in cbom["components"]
+                      for p in c.get("properties", [])}
+        self.assertNotIn("pqc-lab:pem-label", prop_names)
+
+    def test_hyphenated_and_other_labels_counted_unhandled(self):
+        stats = {}
+        text = (_pem("FOO-BAR KEY", b"\x30\x00")
+                + _pem("foo-bar", b"\x30\x00")
+                + _pem("FOO_BAR", b"\x30\x00")
+                # Handled labels match exactly: lowercase is
+                # counted, not parsed as a certificate.
+                + _pem("certificate", _cert(_spki("1.3.101.112"))))
+        assets, skipped = inventory_text(text, "x.pem", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(stats["unhandled_pem_labels"],
+                         {"FOO-BAR KEY": 1, "foo-bar": 1,
+                          "FOO_BAR": 1, "certificate": 1})
+
+    def test_hyphenated_private_key_labels_skipped_never_parsed(self):
+        cert = _cert(_spki("1.2.840.113549.1.1.1"))
+        text = (_pem("PRIVATE-KEY", cert)
+                + _pem("RSA-PRIVATE-KEY", cert)
+                + _pem("private_key", cert)
+                + _pem("OPENSSH-PRIVATE-KEY", cert)
+                # Private END label on a mismatched block: still
+                # counted private, body never parsed.
+                + _pem("FOO", cert).replace("END FOO", "END PRIVATE-KEY"))
+        stats = {}
+        assets, skipped = inventory_text(text, "keys.pem", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(skipped, 5)
+        self.assertEqual(stats, {})
+
+    def test_mismatched_end_label_counted_next_block_kept(self):
+        good = _pem("CERTIFICATE", _cert(_spki("1.3.101.112")))
+        stats = {}
+        text = (_pem("CERTIFICATE", _cert(_spki("1.2.840.113549.1.1.1")))
+                .replace("END CERTIFICATE", "END CERT")
+                + _pem("FOO-BAR", b"\x30\x00")
+                .replace("END FOO-BAR", "END BAZ")
+                + good)
+        assets, _ = inventory_text(text, "mixed.pem", stats=stats)
+        self.assertEqual([a["kind"] for a in assets], ["certificate"])
+        self.assertEqual(stats["malformed_pem_blocks"],
+                         {"CERTIFICATE": 1, "FOO-BAR": 1})
+        # A block with no END at all must not swallow the next
+        # block either (the orphan BEGIN itself stays uncounted;
+        # backlog, not silent asset loss).
+        orphan = "-----BEGIN CERTIFICATE-----\nAAAA\n" + good
+        assets, _ = inventory_text(orphan, "orphan.pem")
+        self.assertEqual([a["kind"] for a in assets], ["certificate"])
+
+    def test_handled_labels_no_regression(self):
+        text = (_pem("CERTIFICATE", _cert(_spki("1.3.101.112")))
+                + _pem("PUBLIC KEY", _spki("1.3.101.112"))
+                + _pem("X509 CRL", _crl_der())
+                + _pem("PKCS7", _pkcs7_signed_der(
+                    [_cert(_spki("1.2.840.113549.1.1.1"))])))
+        stats = {}
+        assets, skipped = inventory_text(text, "all.pem", stats=stats)
+        self.assertEqual([a["kind"] for a in assets],
+                         ["certificate", "public-key",
+                          "certificate-revocation-list", "pkcs7",
+                          "certificate"])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(stats, {})
+
+    def test_summary_hyphen_label_and_der_crl_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "hyphen.pem").write_text(
+                "-----BEGIN FOO-BAR KEY-----\nAAAA\n"
+                "-----END FOO-BAR KEY-----\n")
+            Path(tmp, "ca.crl").write_bytes(_crl_der())
+            report = inventory(tmp, now=self.NOW)
+        summary = report["summary"]
+        self.assertEqual(summary["unhandled_pem_labels"],
+                         {"FOO-BAR KEY": 1})
+        self.assertEqual(summary["certificate_revocation_lists"], 1)
+        self.assertEqual(summary["malformed_der_files"], {})
+        self.assertEqual(summary["quantum_vulnerable"], 1)
+
+
+class TestCrlSignatureMismatchIter50(unittest.TestCase):
+    """Adversarial review of iteration 50 (F1): _crl_asset read
+    only the outer signatureAlgorithm OID, so a CRL whose inner
+    tbsCertList.signature was classical sha256WithRSAEncryption
+    but whose outer field claimed ML-DSA-44 read post-quantum
+    with no warning. RFC 5280 sections 5.1.1.2/5.1.2.2 require
+    the outer field to contain the same algorithm identifier as
+    the inner one -- the whole AlgorithmIdentifier (OID and
+    parameters), not the OID alone. A mismatch is malformed on
+    both the DER and PEM paths, counted, never classified.
+    """
+
+    NOW = "2026-12-30T00:00:00Z"
+    CLASSICAL = "1.2.840.113549.1.1.11"  # sha256WithRSAEncryption
+    PQC = "2.16.840.1.101.3.4.3.17"  # ML-DSA-44
+
+    def _crl(self, inner_oid, outer_oid, version=True,
+             inner_params=b"", outer_params=b""):
+        issuer = _name([[("2.5.4.3", 0x0C, b"Test CA")]])
+        tbs = _tlv(0x30, (_tlv(0x02, b"\x01") if version else b"")
+                   + _tlv(0x30, _oid(inner_oid) + inner_params)
+                   + issuer
+                   + _tlv(0x17, b"261229141303Z")
+                   + _tlv(0x17, b"270128141303Z"))
+        return _tlv(0x30, tbs
+                    + _tlv(0x30, _oid(outer_oid) + outer_params)
+                    + _tlv(0x03, b"\x00\xff"))
+
+    def test_mismatched_signature_der_counted_malformed(self):
+        # Classical inner / PQC outer (the false post-quantum
+        # reading) and the reverse (false vulnerable reading):
+        # neither is an asset, both are counted malformed.
+        for inner, outer in ((self.CLASSICAL, self.PQC),
+                             (self.PQC, self.CLASSICAL)):
+            with self.subTest(inner=inner, outer=outer):
+                with tempfile.TemporaryDirectory() as tmp:
+                    Path(tmp, "ca.crl").write_bytes(
+                        self._crl(inner, outer))
+                    report = inventory(tmp, now=self.NOW)
+                self.assertEqual(report["assets"], [])
+                self.assertEqual(
+                    report["summary"]["malformed_der_files"],
+                    {".crl": 1})
+                self.assertEqual(
+                    report["summary"]["quantum_vulnerable"], 0)
+                self.assertEqual(
+                    report["summary"]["post_quantum"], 0)
+
+    def test_mismatched_signature_pem_counted_malformed(self):
+        for inner, outer in ((self.CLASSICAL, self.PQC),
+                             (self.PQC, self.CLASSICAL)):
+            with self.subTest(inner=inner, outer=outer):
+                stats = {}
+                assets, _ = inventory_text(
+                    _pem("X509 CRL", self._crl(inner, outer)),
+                    "ca.crl.pem", stats=stats)
+                self.assertEqual(assets, [])
+                self.assertEqual(stats["malformed_pem_blocks"],
+                                 {"X509 CRL": 1})
+        # Same through a whole-tree inventory summary.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "ca.crl.pem").write_text(_pem(
+                "X509 CRL", self._crl(self.CLASSICAL, self.PQC)))
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual(report["assets"], [])
+        self.assertEqual(report["summary"]["malformed_pem_blocks"],
+                         {"X509 CRL": 1})
+        self.assertEqual(report["summary"]["post_quantum"], 0)
+
+    def test_matching_signature_still_inventoried(self):
+        # v1 CRL (no version INTEGER, as OpenSSL emits when no v2
+        # fields are present), classical inner = outer, DER path.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "ca.crl").write_bytes(self._crl(
+                self.CLASSICAL, self.CLASSICAL, version=False))
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual(len(report["assets"]), 1)
+        asset = report["assets"][0]
+        self.assertEqual(asset["kind"],
+                         "certificate-revocation-list")
+        self.assertIs(asset["quantum_vulnerable"], True)
+        self.assertEqual(report["summary"]["malformed_der_files"],
+                         {})
+        # Matching PQC signature, PEM path: still post-quantum.
+        stats = {}
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl(self.PQC, self.PQC,
+                                       version=False)),
+            "ca.crl.pem", stats=stats)
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["algorithm"], "ML-DSA-44")
+        self.assertIs(assets[0]["quantum_vulnerable"], False)
+        self.assertEqual(stats, {})
+        # OpenSSL style: NULL parameters on both sides, identical
+        # AlgorithmIdentifier bytes -- accepted, not rejected for
+        # carrying parameters.
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl(
+                self.CLASSICAL, self.CLASSICAL,
+                inner_params=b"\x05\x00", outer_params=b"\x05\x00")),
+            "ca.crl.pem", stats=stats)
+        self.assertEqual(len(assets), 1)
+        self.assertIs(assets[0]["quantum_vulnerable"], True)
+        self.assertEqual(stats, {})
+        # Matching unknown OID stays unknown, not malformed.
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl("1.2.3.4.5", "1.2.3.4.5")),
+            "ca.crl.pem", stats=stats)
+        self.assertEqual(len(assets), 1)
+        self.assertIsNone(assets[0]["quantum_vulnerable"])
+        self.assertEqual(stats, {})
+
+    def test_parameter_only_mismatch_is_malformed(self):
+        # Same OID, different AlgorithmIdentifier: NULL parameters
+        # inside, absent outside (and the reverse) is not the
+        # "same algorithm identifier" RFC 5280 requires.
+        for inner_params, outer_params in ((b"\x05\x00", b""),
+                                           (b"", b"\x05\x00")):
+            with self.subTest(inner_params=inner_params,
+                              outer_params=outer_params):
+                stats = {}
+                assets, _ = inventory_text(
+                    _pem("X509 CRL", self._crl(
+                        self.CLASSICAL, self.CLASSICAL,
+                        inner_params=inner_params,
+                        outer_params=outer_params)),
+                    "ca.crl.pem", stats=stats)
+                self.assertEqual(assets, [])
+                self.assertEqual(stats["malformed_pem_blocks"],
+                                 {"X509 CRL": 1})
+        # An AlgorithmIdentifier with a third field is malformed
+        # even when both sides carry the same extra field.
+        stats = {}
+        assets, _ = inventory_text(
+            _pem("X509 CRL", self._crl(
+                self.CLASSICAL, self.CLASSICAL,
+                inner_params=b"\x05\x00\x05\x00",
+                outer_params=b"\x05\x00\x05\x00")),
+            "ca.crl.pem", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(stats["malformed_pem_blocks"],
+                         {"X509 CRL": 1})
