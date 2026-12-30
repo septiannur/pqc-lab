@@ -1136,6 +1136,12 @@ def _verify_ssh_cert_signature(ca_type: str, ca_key, sig_alg: str,
         else:
             return "invalid", (f"signature algorithm {sig_alg!r} does "
                                f"not match CA key type {ca_type!r}")
+    except _VerifyRefusal as exc:
+        # We refuse to compute (oversized/implausible CA key); the
+        # signature may be mathematically fine, so this is not
+        # "invalid" -- and never "verified" (an e=1 CA key would
+        # otherwise "verify" a crafted padded DigestInfo).
+        return "unverifiable_here", str(exc)
     except (ValueError, IndexError):
         return "invalid", "malformed signature encoding"
     if ok:
@@ -2360,6 +2366,75 @@ _CURVE_PARAMS = {
         0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141),
 }
 
+# Verify-time refusal caps for RSA/DSA keys from untrusted files
+# (backlog #54). These bound the cost of pow() in verification; they
+# are not a claim that a larger key is invalid, and inventory parsing
+# still records oversized keys as assets -- only verification refuses
+# (status unverifiable_here, never verified, never invalid).
+# RSA: modulus cap is OpenSSL's OPENSSL_RSA_MAX_MODULUS_BITS;
+# exponent cap follows FIPS 186-5 (e odd, e < 2^256 at keygen;
+# legacy e=3 stays verifiable, so no lower bound beyond e >= 3).
+# DSA: FIPS 186 sizes top out at p=3072/q=256; caps allow generous
+# headroom while bounding pow(g, ..., p) / pow(y, ..., p).
+_MAX_RSA_MODULUS_BITS = 16384
+_MAX_RSA_EXPONENT_BITS = 256
+_MAX_DSA_P_BITS = 8192
+_MAX_DSA_Q_BITS = 512
+
+
+class _VerifyRefusal(ValueError):
+    """Verification refused before computing (implausible/oversized
+    key). Distinct from a malformed signature encoding so callers
+    report unverifiable_here, not invalid."""
+
+
+def _rsa_key_refusal(n: int, e: int) -> str | None:
+    """Why RSA verification must refuse this key, or None.
+
+    One shared guard for the X.509 and SSH paths so they cannot
+    diverge: the SSH path previously checked nothing, and an e=1
+    CA key "verified" a crafted signature equal to the padded
+    DigestInfo (pow(sig, 1, n) == sig).
+    """
+    if n <= 0:
+        return "implausible RSA public key: modulus is not positive"
+    if e < 3:
+        return f"implausible RSA public key: exponent {e} is below 3"
+    if e % 2 == 0:
+        return "implausible RSA public key: exponent is even"
+    if n.bit_length() > _MAX_RSA_MODULUS_BITS:
+        return (f"RSA modulus is {n.bit_length()} bits, over the "
+                f"{_MAX_RSA_MODULUS_BITS}-bit verification cap; "
+                "refusing to verify here")
+    if e.bit_length() > _MAX_RSA_EXPONENT_BITS:
+        return (f"RSA exponent is {e.bit_length()} bits, over the "
+                f"{_MAX_RSA_EXPONENT_BITS}-bit verification cap; "
+                "refusing to verify here")
+    if e >= n:
+        return "implausible RSA public key: exponent is not below modulus"
+    return None
+
+
+def _dsa_key_refusal(p_: int, q: int, g: int, y: int) -> str | None:
+    """Why DSA verification must refuse this key, or None (shared
+    X.509/SSH guard, same rationale as _rsa_key_refusal; g/y below 2
+    would make the verification equation forgeable)."""
+    if min(p_, q, g, y) <= 0:
+        return "implausible DSA public key: a parameter is not positive"
+    if p_.bit_length() > _MAX_DSA_P_BITS:
+        return (f"DSA p is {p_.bit_length()} bits, over the "
+                f"{_MAX_DSA_P_BITS}-bit verification cap; "
+                "refusing to verify here")
+    if q.bit_length() > _MAX_DSA_Q_BITS:
+        return (f"DSA q is {q.bit_length()} bits, over the "
+                f"{_MAX_DSA_Q_BITS}-bit verification cap; "
+                "refusing to verify here")
+    if g >= p_ or y >= p_ or q >= p_:
+        return "implausible DSA public key: q/g/y is not below p"
+    if g < 2 or y < 2:
+        return "implausible DSA public key: g/y below 2"
+    return None
+
 
 def _int(content: bytes) -> int:
     if not content:
@@ -2452,6 +2527,9 @@ def _hash_int(name: str, data: bytes, order_bits: int) -> int:
 
 def _verify_rsa_pkcs1(n: int, e: int, hash_name: str,
                       tbs: bytes, signature: bytes) -> bool:
+    refusal = _rsa_key_refusal(n, e)
+    if refusal:
+        raise _VerifyRefusal(refusal)
     k = (n.bit_length() + 7) // 8
     if len(signature) != k:
         return False
@@ -2512,6 +2590,9 @@ def _pss_params(params_der: bytes | None) -> tuple[str, str, int]:
 
 def _verify_rsa_pss(n: int, e: int, params_der: bytes | None,
                     tbs: bytes, signature: bytes) -> bool:
+    refusal = _rsa_key_refusal(n, e)
+    if refusal:
+        raise _VerifyRefusal(refusal)
     hash_name, mgf_hash, salt_len = _pss_params(params_der)
     hash_len = hashlib.new(hash_name).digest_size
     em_bits = n.bit_length() - 1
@@ -2658,6 +2739,9 @@ def _verify_ed25519(public_key: bytes, tbs: bytes,
 def _verify_dsa(key: tuple, hash_name: str,
                 tbs: bytes, signature: bytes) -> bool:
     p_, q, g, y = key
+    refusal = _dsa_key_refusal(p_, q, g, y)
+    if refusal:
+        raise _VerifyRefusal(refusal)
     tag, content, end = _read_tlv(signature, 0)
     if tag != 0x30 or end != len(signature):
         return False

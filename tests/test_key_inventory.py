@@ -2821,3 +2821,179 @@ class TestExitCodeFalseCleanIter51(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     main([])
             self.assertEqual(ctx.exception.code, 3)
+
+
+def _der_int_bytes(value):
+    raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return _tlv(0x02, raw)
+
+
+def _rsa_spki(n, e):
+    key = _tlv(0x30, _der_int_bytes(n) + _der_int_bytes(e))
+    return _spki("1.2.840.113549.1.1.1", key, params=b"\x05\x00")
+
+
+def _dsa_spki(p_, q, g, y):
+    params = _tlv(0x30, _der_int_bytes(p_) + _der_int_bytes(q)
+                  + _der_int_bytes(g))
+    return _spki("1.2.840.10040.4.1", _der_int_bytes(y), params=params)
+
+
+def _mpint(value):
+    raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+    return b"\x00" + raw if raw[0] & 0x80 else raw
+
+
+class TestVerifySizeCapsIter52(unittest.TestCase):
+    """Backlog #54: unbounded RSA/DSA exponents in verification.
+
+    Oversized/implausible keys refuse verification
+    (unverifiable_here, never verified, never invalid) while still
+    being inventoried as assets. The SSH path previously checked
+    nothing: an e=1 CA key "verified" a crafted signature equal to
+    the padded DigestInfo.
+    """
+
+    _N2048 = (1 << 2047) + 12345
+
+    def _cert_asset(self, sig_oid="1.2.840.113549.1.1.11"):
+        assets, _ = inventory_text(
+            _pem("CERTIFICATE", _cert(_spki("1.3.101.112"),
+                                      sig_oid=sig_oid)), "leaf.pem")
+        return assets[0]
+
+    def _ssh_cert(self, ca_type, ca_fields, sig_alg, signature_fn):
+        signed = b"".join([
+            _ssh_str(b"ssh-xmss-cert-v01@openssh.com"),
+            _ssh_str(b"\x01" * 32),
+            _ssh_str(b"\x06" * 64),
+            struct.pack(">Q", 9),
+            struct.pack(">I", 1),
+            _ssh_str(b"caps-1"),
+            _ssh_str(_ssh_str(b"erin")),
+            struct.pack(">Q", 0),
+            struct.pack(">Q", 2 ** 64 - 1),
+            _ssh_str(b""),
+            _ssh_str(b""),
+            _ssh_str(b""),
+            _ssh_str(b"".join(_ssh_str(f)
+                              for f in (ca_type,) + ca_fields)),
+        ])
+        blob = signed + _ssh_str(
+            _ssh_str(sig_alg) + _ssh_str(signature_fn(signed)))
+        text = ("ssh-xmss-cert-v01@openssh.com "
+                + base64.b64encode(blob).decode() + " erin@test\n")
+        assets, _ = inventory_text(text, "caps.pub")
+        return assets[0]
+
+    def test_x509_rsa_exponent_over_cap_unverifiable(self):
+        cert = self._cert_asset()
+        for e in ((1 << 256) + 1, (1 << 100000) + 1):
+            with self.subTest(e_bits=e.bit_length()):
+                status, note = verify_certificate_signature(
+                    cert, _rsa_spki(self._N2048, e))
+                self.assertEqual(status, "unverifiable_here")
+                self.assertIn("256", note)
+
+    def test_x509_rsa_modulus_over_cap_unverifiable(self):
+        status, note = verify_certificate_signature(
+            self._cert_asset(), _rsa_spki((1 << 16384) + 1, 65537))
+        self.assertEqual(status, "unverifiable_here")
+        self.assertIn("16384", note)
+
+    def test_x509_rsa_pss_exponent_over_cap_unverifiable(self):
+        cert = self._cert_asset(sig_oid="1.2.840.113549.1.1.10")
+        status, note = verify_certificate_signature(
+            cert, _rsa_spki(self._N2048, (1 << 300) + 1))
+        self.assertEqual(status, "unverifiable_here")
+        self.assertIn("256", note)
+
+    def test_rsa_exponent_at_cap_still_verifies(self):
+        # e exactly 256 bits is inside the cap: verification runs and
+        # the garbage signature reads invalid, not refused.
+        status, _note = verify_certificate_signature(
+            self._cert_asset(), _rsa_spki(self._N2048, (1 << 255) + 1))
+        self.assertEqual(status, "invalid")
+
+    def test_oversized_key_still_inventoried(self):
+        text = _ssh_line("ssh-rsa", [_mpint((1 << 100000) + 1),
+                                     _mpint((1 << 16384) + 1)])
+        assets, _ = inventory_text(text, "authorized_keys")
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0]["key_bits"], 16385)
+        self.assertTrue(assets[0]["quantum_vulnerable"])
+
+    def test_ssh_rsa_ca_e1_forgery_not_verified(self):
+        import hashlib
+        def forged(signed):
+            digest_info = (bytes.fromhex(
+                "3031300d060960864801650304020105000420")
+                + hashlib.sha256(signed).digest())
+            return (b"\x00\x01" + b"\xff" * (256 - len(digest_info) - 3)
+                    + b"\x00" + digest_info)
+        for e in (1, 2, 4):
+            with self.subTest(e=e):
+                cert = self._ssh_cert(
+                    b"ssh-rsa", (_mpint(e), _mpint(self._N2048)),
+                    b"rsa-sha2-256", forged)
+                self.assertEqual(cert["signature_status"],
+                                 "unverifiable_here")
+
+    def test_ssh_rsa_ca_exponent_over_cap_unverifiable(self):
+        cert = self._ssh_cert(
+            b"ssh-rsa", (_mpint((1 << 300) + 1), _mpint(self._N2048)),
+            b"rsa-sha2-256", lambda signed: b"\x02" * 256)
+        self.assertEqual(cert["signature_status"], "unverifiable_here")
+        self.assertIn("256", cert["signature_note"])
+
+    def test_x509_dsa_over_cap_and_implausible_unverifiable(self):
+        cert = self._cert_asset(sig_oid="1.2.840.10040.4.3")
+        cases = [
+            ((1 << 8192) + 1, (1 << 255) + 1, 2, 3),       # p over cap
+            ((1 << 2047) + 1, (1 << 512) + 1, 2, 3),       # q over cap
+            ((1 << 2047) + 1, (1 << 255) + 1,
+             (1 << 2047) + 1, 3),                          # g >= p
+            ((1 << 2047) + 1, (1 << 255) + 1, 1, 1),       # g/y below 2
+        ]
+        for key in cases:
+            with self.subTest(p_bits=key[0].bit_length(),
+                              q_bits=key[1].bit_length(), g=key[2]):
+                status, _note = verify_certificate_signature(
+                    cert, _dsa_spki(*key))
+                self.assertEqual(status, "unverifiable_here")
+
+    def test_ssh_dsa_ca_implausible_and_over_cap_unverifiable(self):
+        # g = y = 1 makes v = 1, so r = 1 "verifies" for any s.
+        forged = lambda signed: (1).to_bytes(20, "big") * 2
+        cert = self._ssh_cert(
+            b"ssh-dss",
+            tuple(_mpint(v) for v in
+                  ((1 << 2047) + 1, (1 << 159) + 1, 1, 1)),
+            b"ssh-dss", forged)
+        self.assertEqual(cert["signature_status"], "unverifiable_here")
+        cert = self._ssh_cert(
+            b"ssh-dss",
+            tuple(_mpint(v) for v in
+                  ((1 << 8192) + 1, (1 << 159) + 1, 2, 3)),
+            b"ssh-dss", forged)
+        self.assertEqual(cert["signature_status"], "unverifiable_here")
+        self.assertIn("8192", cert["signature_note"])
+
+    def test_ambiguous_issuers_all_refused_unverifiable(self):
+        ca_name = _name([[("2.5.4.3", 0x0C, b"Caps CA")]])
+        leaf_name = _name([[("2.5.4.3", 0x0C, b"Leaf")]])
+        validity = _tlv(0x30, _tlv(0x17, b"260101000000Z")
+                        + _tlv(0x17, b"270101000000Z"))
+        ders = [
+            _cert_full(_rsa_spki(self._N2048 + offset, (1 << 300) + 1),
+                       ca_name, validity, ca_name)
+            for offset in (0, 2)]
+        ders.append(_cert_full(_spki("1.3.101.112"), ca_name,
+                               validity, leaf_name))
+        text = "".join(_pem("CERTIFICATE", der) for der in ders)
+        assets, _ = inventory_text(text, "ambiguous.pem")
+        link_chains(assets)
+        leaf = [a for a in assets if a.get("subject") == "CN=Leaf"][0]
+        self.assertEqual(leaf["signature_status"], "unverifiable_here")

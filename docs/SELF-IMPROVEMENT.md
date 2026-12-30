@@ -428,12 +428,20 @@ Every iteration records, before implementation:
     / `exit_code` / `exit_reason` explicit, private-key skips and
     expired/invalid findings do not change the code, suite
     246/246).
-54. Unbounded RSA/DSA exponent in signature verification
+54. ~~Unbounded RSA/DSA exponent in signature verification
     (adversarial review iteration 49): a crafted CA key with a
     huge mpint exponent makes `pow(sig, e, n)` burn unbounded CPU
     from a small file. Metric: exponent bit-length cap before
     verify, oversized reads unverifiable/invalid, real keys
-    unaffected.
+    unaffected.~~ Done 2026-12-31 (iteration 52; shared X.509/SSH
+    refusal guard before any pow: RSA modulus >16384 bits or
+    exponent >256 bits, DSA p >8192 or q >512 bits, plus
+    implausible-key refusals -- e below 3/even/not below modulus,
+    DSA q/g/y not below p, g/y below 2 -- all reading
+    unverifiable_here, never verified or invalid, keys still
+    inventoried; the SSH path previously checked nothing and an
+    e=1 CA key "verified" a crafted padded-DigestInfo signature,
+    reproduced before the fix; suite 256/256).
 55. Silent malformed KRL files (adversarial review iteration 49):
     `parse_krl -> None` leaves no summary trace, unlike PEM/SSH
     lines since iterations 43/49. (The DER half of this item --

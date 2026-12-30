@@ -3,6 +3,43 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-31 — Iteration 52: RSA/DSA verify size caps (backlog #54)
+- Hypothesis: signature verification computes `pow(sig, e, n)` /
+  `pow(g, ..., p)` with key parameters from untrusted files and no
+  size cap, so a crafted CA key burns unbounded CPU from a small
+  file; the SSH path checks plausibility not at all.
+- Metric: oversized/implausible RSA/DSA keys read
+  unverifiable_here (never verified, never invalid) on both X.509
+  and SSH paths, keys still inventoried, real keys unaffected,
+  full suite.
+- Result: PASS -- reproduced first: an SSH RSA CA key with e=1
+  "verified" a crafted signature equal to the padded DigestInfo
+  (pow(sig, 1, n) == sig), a forgery worse than the DoS; a
+  20001-bit exponent took 0.32 s for one garbage verification.
+  One shared refusal guard now runs before any pow in
+  `_verify_rsa_pkcs1` / `_verify_rsa_pss` / `_verify_dsa`, so the
+  X.509 and SSH paths cannot diverge: RSA modulus >16384 bits
+  (OpenSSL OPENSSL_RSA_MAX_MODULUS_BITS) or exponent >256 bits
+  (FIPS 186-5 e < 2^256; legacy e=3 stays verifiable), DSA p
+  >8192 or q >512 bits (FIPS 186 tops out at 3072/256), plus
+  implausible-key refusals (e below 3, even, or not below modulus;
+  DSA q/g/y not below p; g/y below 2, which would make the DSA
+  equation forgeable the same way). Refusal is a distinct
+  exception so SSH reports unverifiable_here, not "malformed
+  signature encoding"/invalid -- the signature may be
+  mathematically fine; we refuse to compute. Inventory parsing is
+  unchanged: oversized keys are still assets with key_bits
+  reported, so nothing goes false-clean. Boundary tested (e
+  exactly 256 bits verifies and reads invalid on garbage),
+  ambiguous issuers all refused read unverifiable_here, and
+  adversarial checks (DSA q huge with small p, e >= n, SSH DSA
+  g=y=1 forgery) refuse. EC/Ed25519 are fixed-size with r/s and
+  small-order checks already; no change. Standards labels
+  unchanged (FN-DSA/HQC still no published draft per Dec 2026
+  trackers, checked in the prepared spec). Suite 256/256
+  (10 new). Next backlog #55 (silent malformed KRL).
+- Evaluation: 2026-12-31, same run.
+
 ## 2026-12-31 — Iteration 51: exit-code false-clean (backlog #53)
 - Hypothesis: `key_inventory` exits 0 whenever nothing
   quantum-vulnerable is found, even when inputs were malformed,
