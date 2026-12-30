@@ -442,12 +442,23 @@ Every iteration records, before implementation:
     inventoried; the SSH path previously checked nothing and an
     e=1 CA key "verified" a crafted padded-DigestInfo signature,
     reproduced before the fix; suite 256/256).
-55. Silent malformed KRL files (adversarial review iteration 49):
+55. ~~Silent malformed KRL files (adversarial review iteration 49):
     `parse_krl -> None` leaves no summary trace, unlike PEM/SSH
     lines since iterations 43/49. (The DER half of this item --
     DER files that do not parse -- was closed in iteration 50:
     counted per suffix in `malformed_der_files`.) Metric: malformed
-    KRL counted in summary, valid KRLs unaffected.
+    KRL counted in summary, valid KRLs unaffected.~~ Done
+    2026-12-31 (iteration 55; KRL-evidence files that do not parse
+    -- SSHKRL magic or magic-shaped prefix incl. truncated magic /
+    wrong byte / leading whitespace-BOM, `.krl` suffix, binary
+    `revoked_keys` or `*.krl.*` backup, text `revoked_keys`
+    recognising no key -- are named in `malformed_krl_files`, make
+    the inventory incomplete/exit 2, and flag SSH assets not proven
+    revoked `revocation_check_incomplete`; valid KRLs and plain
+    public-key `revoked_keys` lists unaffected; reproduced first:
+    truncated/unknown-section/bad-version/wrong-magic/empty/
+    near-magic KRLs all exited 0 complete, wrong-magic and
+    near-magic not even scanned; suite 264/264).
 56. Orphan PEM delimiters and punctuation labels (found iteration
     50): a `-----BEGIN ...-----` line with no matching END (or an
     orphan END) is still uncounted -- the following block is no

@@ -8,7 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pqc_lab.key_inventory import (check_revocation, evaluate_validity,
-                                   inventory, inventory_text, link_chains,
+                                   exit_code_for_summary, inventory,
+                                   inventory_text, link_chains,
                                    match_trust_lines, parse_krl,
                                    verify_certificate_signature)
 
@@ -1489,6 +1490,153 @@ class TestSshKrl(unittest.TestCase):
                  for p in c.get("properties", [])
                  if p["name"] == "pqc-lab:revocation-status"}
         self.assertEqual(props, {"revoked"})
+
+
+class TestMalformedKrlIter55(unittest.TestCase):
+    """Backlog #55: malformed KRL files were silently dropped.
+
+    parse_krl -> None left no summary trace, so a tree whose only
+    revocation material was a truncated/unknown-section KRL read
+    inventory_complete with exit 0. KRL-evidence files that do not
+    parse are now named in summary.malformed_krl_files, make the
+    inventory incomplete (exit 2 when nothing vulnerable), and flag
+    SSH assets not proven revoked revocation_check_incomplete.
+    """
+
+    def _tree(self, files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, data in files.items():
+            path = Path(tmp.name, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(data, bytes):
+                path.write_bytes(data)
+            else:
+                path.write_text(data, encoding="utf-8")
+        return inventory(tmp.name, now="2026-12-31T00:00:00Z")
+
+    def test_malformed_krl_variants_counted_and_exit_2(self):
+        ca = _ed_blob(0x07)
+        variants = {
+            "truncated.krl": _krl([(2, _ssh_str(ca))])[:-3],
+            "unknown-section.krl": _krl([(99, b"xyz")]),
+            "critical-ext.krl": _krl([(255, _ssh_str(b"x@example.com")
+                                       + b"\x01" + _ssh_str(b"hi"))]),
+            "bad-version.krl": b"SSHKRL\n\x00"
+                + struct.pack(">IQQQ", 2, 0, 0, 0)
+                + _ssh_str(b"") + _ssh_str(b""),
+            "wrong-magic.krl": b"XXXXXXX\x00" + _krl([])[8:],
+            "WRONG-MAGIC.KRL": b"XXXXXXX\x00" + _krl([])[8:],
+            "empty.krl": b"",
+            "near-magic.bin": b"SSHKRL\n\x01" + _krl([])[8:],
+            "truncated-magic.bin": b"SSHKRL\n",
+            "leading-space.bin": b"\n" + _krl([]),
+            "revoked_keys": b"\x00\x01binary garbage\x00",
+            "revoked.krl.bak": b"XXXXXXX\x00" + _krl([])[8:],
+        }
+        for name, data in variants.items():
+            with self.subTest(name=name):
+                report = self._tree({name: data})
+                summary = report["summary"]
+                self.assertEqual(summary["malformed_krl_files"], [name])
+                self.assertEqual(summary["ssh_krls"], 0)
+                self.assertFalse(summary["inventory_complete"])
+                self.assertIn("malformed_krl_files",
+                              summary["incomplete_reasons"])
+                self.assertEqual(summary["exit_code"], 2)
+                self.assertEqual(report["files_scanned"], 1)
+
+    def test_text_revoked_keys_garbage_counted_plain_list_not(self):
+        report = self._tree({"revoked_keys": "not a key list\n"})
+        self.assertEqual(report["summary"]["malformed_krl_files"],
+                         ["revoked_keys"])
+        self.assertEqual(report["summary"]["exit_code"], 2)
+        # sshd RevokedKeys also accepts a plain public-key list.
+        key_line = ("ssh-ed25519 "
+                    + base64.b64encode(_ed_blob(0x07)).decode() + " ca\n")
+        report = self._tree({"revoked_keys": key_line})
+        self.assertEqual(report["summary"]["malformed_krl_files"], [])
+        self.assertEqual(report["summary"]["total"], 1)
+        # Comments/empty only: an empty revoked list, complete.
+        report = self._tree({"revoked_keys": "# none revoked yet\n\n"})
+        self.assertEqual(report["summary"]["malformed_krl_files"], [])
+        self.assertEqual(report["summary"]["exit_code"], 0)
+
+    def test_valid_krl_unaffected_and_prose_not_claimed(self):
+        report = self._tree({"revoked.krl": _krl([]),
+                             "notes.txt": "SSHKRL format notes\n"})
+        summary = report["summary"]
+        self.assertEqual(summary["ssh_krls"], 1)
+        self.assertEqual(summary["malformed_krl_files"], [])
+        self.assertTrue(summary["inventory_complete"])
+        self.assertEqual(summary["exit_code"], 0)
+        # Valid KRL under a generic name is still inventoried.
+        report = self._tree({"revocation-material": _krl([])})
+        self.assertEqual(report["summary"]["ssh_krls"], 1)
+        self.assertEqual(report["summary"]["exit_code"], 0)
+
+    def _key_line(self, byte=0x07):
+        return ("ssh-ed25519 "
+                + base64.b64encode(_ed_blob(byte)).decode() + " key\n")
+
+    def test_malformed_krl_flags_revocation_check_incomplete(self):
+        # Only a malformed KRL: not_checked, explicitly incomplete.
+        report = self._tree({"key.pub": self._key_line(),
+                             "bad.krl": _krl([(99, b"x")])})
+        key = next(a for a in report["assets"]
+                   if a["kind"] == "ssh-public-key")
+        self.assertEqual(key["revocation_status"], "not_checked")
+        self.assertTrue(key["revocation_check_incomplete"])
+        self.assertEqual(
+            report["summary"]["ssh_assets_revocation_check_incomplete"],
+            1)
+        # Vulnerable key still exits 1, incompleteness explicit.
+        self.assertEqual(report["summary"]["exit_code"], 1)
+        self.assertFalse(report["summary"]["inventory_complete"])
+
+    def test_valid_plus_malformed_krl_not_revoked_is_incomplete(self):
+        report = self._tree({"key.pub": self._key_line(),
+                             "good.krl": _krl([]),
+                             "bad.krl": _krl([(2, _ssh_str(_ed_blob(7)))])[:-3]})
+        key = next(a for a in report["assets"]
+                   if a["kind"] == "ssh-public-key")
+        self.assertEqual(key["revocation_status"],
+                         "not_revoked_by_inventoried_krl")
+        self.assertTrue(key["revocation_check_incomplete"])
+        self.assertEqual(report["summary"]["malformed_krl_files"],
+                         ["bad.krl"])
+
+    def test_revoked_by_valid_krl_despite_malformed_sibling(self):
+        # Proven revoked stays proven: no incomplete flag on it.
+        report = self._tree({
+            "key.pub": self._key_line(),
+            "good.krl": _krl([(2, _ssh_str(_ed_blob(0x07)))]),
+            "bad.krl": b"SSHKRL\n\x00garbage"})
+        key = next(a for a in report["assets"]
+                   if a["kind"] == "ssh-public-key")
+        self.assertEqual(key["revocation_status"], "revoked")
+        self.assertNotIn("revocation_check_incomplete", key)
+        self.assertEqual(report["summary"]["malformed_krl_files"],
+                         ["bad.krl"])
+
+    def test_exit_code_for_summary_malformed_krl(self):
+        code, complete, reasons, _reason = exit_code_for_summary(
+            {"quantum_vulnerable": 0,
+             "malformed_krl_files": ["bad.krl"]})
+        self.assertEqual((code, complete), (2, False))
+        self.assertIn("malformed_krl_files", reasons)
+        code, complete, _r, _reason = exit_code_for_summary(
+            {"quantum_vulnerable": 0, "malformed_krl_files": []})
+        self.assertEqual((code, complete), (0, True))
+
+    def test_single_file_target_malformed_krl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "bad.krl")
+            path.write_bytes(_krl([(99, b"x")]))
+            report = inventory(str(path), now="2026-12-31T00:00:00Z")
+        self.assertEqual(report["summary"]["malformed_krl_files"],
+                         ["bad.krl"])
+        self.assertEqual(report["summary"]["exit_code"], 2)
 
 
 if __name__ == "__main__":
