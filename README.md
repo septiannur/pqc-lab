@@ -282,8 +282,8 @@ Exit codes (iteration 51, backlog #53):
 
 Incomplete means some input was not evaluated or not classified:
 `files_failed`, `malformed_pem_blocks`, `malformed_der_files`,
-`malformed_ssh_lines`, `post_processing_failures` or
-`unhandled_pem_labels` non-empty, a missing target
+`malformed_ssh_lines`, `malformed_krl_files`,
+`post_processing_failures` or `unhandled_pem_labels` non-empty, a missing target
 (`target_not_found`), or assets whose quantum vulnerability is
 unknown (an unmapped OID could be classical, so unknown never
 reads as clean; `summary.unknown_algorithm_assets` counts these,
@@ -386,7 +386,18 @@ extensions and signature sections flagged, never verified;
 inventoried SSH keys/certificates are cross-checked against them
 with `revocation_status` revoked / not_revoked_by_inventoried_krl /
 not_checked, mirroring `ssh-keygen -Q` semantics including
-explicit/fingerprint matching of a certificate's subject key).
+explicit/fingerprint matching of a certificate's subject key; a
+file with KRL evidence -- `SSHKRL` magic or a magic-shaped prefix
+(truncated magic, wrong byte after `SSHKRL\n`, magic behind leading
+whitespace/BOM), a `.krl` suffix, a binary `revoked_keys` name or
+binary `*.krl.*` backup -- that does not parse as a KRL is named in
+`summary.malformed_krl_files`, makes the inventory incomplete
+(exit 2 when nothing vulnerable was found), and flags SSH assets
+not proven revoked `revocation_check_incomplete`, since its
+revocations are unknown; a text `revoked_keys` plain public-key
+list (the other sshd RevokedKeys form) is inventoried as text, and
+one recognising no key and not just comments/empty is counted
+malformed the same way).
 SSH key lines are parsed structurally (known_hosts
 `@cert-authority`/`@revoked` markers with wildcard/negation/
 `[host]:port`/hashed host patterns, authorized_keys option prefixes

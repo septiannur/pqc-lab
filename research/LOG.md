@@ -3,6 +3,38 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-31 — Iteration 55: silent malformed KRL (backlog #55)
+- Hypothesis: a KRL that does not parse (`parse_krl -> None`) leaves
+  no summary trace, so a tree whose only revocation material is
+  malformed reads complete/clean and SSH assets read
+  not-revoked/not-checked with no sign the check was incomplete.
+- Metric: malformed KRL counted/named in summary and incomplete
+  (exit 2 when nothing vulnerable), valid KRLs unaffected, full
+  suite.
+- Result: PASS -- reproduced first: truncated, unknown-section,
+  bad-version, wrong-magic `.krl`, empty `.krl` and near-magic
+  (`SSHKRL\n\x01`) files each exited 0 with
+  `inventory_complete: true`; wrong-magic and near-magic were not
+  even counted in `files_scanned`. KRL-evidence detection now
+  covers the magic, magic-shaped prefixes (truncated magic, wrong
+  byte after `SSHKRL\n`, magic behind leading whitespace/BOM -- not
+  `SSHKRL ` prose), any `.krl` suffix (case-insensitive), binary
+  `revoked_keys`/`revoked-keys` names and binary `*.krl.*` backups;
+  a text `revoked_keys` plain public-key list (the other sshd
+  RevokedKeys form) is still inventoried as text, while one
+  recognising no key and not just comments/empty is counted
+  malformed. Parse failures are named in
+  `summary.malformed_krl_files`, join the incomplete signals
+  (exit 2 alone, exit 1 with vulnerable assets and
+  `inventory_complete: false`), and SSH assets not proven revoked
+  carry `revocation_check_incomplete`
+  (`ssh_assets_revocation_check_incomplete` in summary); proven
+  revoked stays proven. Ground truth: a real `ssh-keygen -k` KRL
+  still inventories and revokes; its 60-byte truncation is named
+  malformed with the key flagged check-incomplete. Suite 264/264
+  (8 new). Next backlog #61 (certificate signature verdict).
+- Evaluation: 2026-12-31, same run.
+
 ## 2026-12-31 — Iteration 52: RSA/DSA verify size caps (backlog #54)
 - Hypothesis: signature verification computes `pow(sig, e, n)` /
   `pow(g, ..., p)` with key parameters from untrusted files and no

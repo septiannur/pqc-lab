@@ -109,7 +109,19 @@ unknown section or a critical extension makes the KRL malformed
 never verified here. ``revocation_status`` is ``revoked``,
 ``not_revoked_by_inventoried_krl`` (only the KRLs in this tree were
 checked -- absence from them is not proof a key is accepted
-anywhere), or ``not_checked`` when no KRL was inventoried.
+anywhere), or ``not_checked`` when no KRL was inventoried. A file
+that carries KRL evidence -- the ``SSHKRL`` magic (or a magic-shaped
+prefix: truncated magic, wrong byte after ``SSHKRL\n``, magic behind
+leading whitespace/BOM), a ``.krl`` suffix, or a binary
+``revoked_keys`` name -- but does not parse as a KRL is named in
+``summary.malformed_krl_files`` and makes the inventory incomplete
+(exit 2 when nothing vulnerable was found), never silently dropped:
+a malformed KRL's revocations are unknown, so SSH assets it might
+have revoked also carry ``revocation_check_incomplete``. A text
+``revoked_keys`` file goes through the text path instead, since
+sshd's RevokedKeys also accepts a plain public-key list; one that
+recognises no key and is not just comments/empty is counted
+malformed the same way.
 
 Honest scope: a verified signature proves the issuer key signed
 these exact bytes; it is NOT chain validation. Trust anchors,
@@ -1961,6 +1973,40 @@ def match_sshd_config(assets: list[dict],
 
 # --- OpenSSH key revocation lists (PROTOCOL.krl) ------------------------
 _KRL_MAGIC = b"SSHKRL\n\x00"
+_KRL_SUFFIX = ".krl"
+_KRL_BASENAMES = {"revoked_keys", "revoked-keys"}
+
+
+def _looks_like_krl(raw: bytes, name: str) -> bool:
+    """KRL evidence strong enough that a parse failure is counted.
+
+    True for the magic itself, a magic-shaped prefix (the file is a
+    truncated magic, or ``SSHKRL`` followed by newline/NUL/EOF --
+    not ``SSHKRL `` prose), the magic behind leading whitespace or
+    a UTF-8 BOM (OpenSSH refuses such a KRL; it was plainly meant
+    to be one), any ``.krl``-suffixed file, and a binary file named
+    ``revoked_keys``/``revoked-keys``. A text ``revoked_keys`` file
+    is not claimed here: sshd's RevokedKeys also accepts a plain
+    public-key list, which the text path inventories.
+    """
+    if name.lower().endswith(_KRL_SUFFIX):
+        return True
+    stripped = raw.lstrip(b" \t\r\n")
+    if stripped.startswith(b"\xef\xbb\xbf"):
+        stripped = stripped[3:].lstrip(b" \t\r\n")
+    for candidate in (raw, stripped):
+        if candidate.startswith(_KRL_MAGIC):
+            return True
+        if candidate.startswith(b"SSHKRL") and (
+                len(candidate) == 6 or candidate[6:7] in (b"\n", b"\x00")):
+            return True
+        if len(candidate) >= 4 and _KRL_MAGIC.startswith(candidate):
+            return True  # truncated magic, e.g. b"SSHKRL\n"
+    if name.lower() in _KRL_BASENAMES and b"\x00" in raw[:4096]:
+        return True
+    if ".krl." in name.lower() and b"\x00" in raw[:4096]:
+        return True  # binary backup of a KRL, e.g. revoked.krl.bak
+    return False
 # Bitmap expansion cap: a crafted bitmap must not make the inventory
 # enumerate unbounded serials. Matching uses the bitmap integer
 # directly, so the cap only limits the listed serials.
@@ -2221,7 +2267,8 @@ def _public_krl(asset: dict) -> dict:
     return public
 
 
-def check_revocation(assets: list[dict]) -> list[dict]:
+def check_revocation(assets: list[dict],
+                     malformed_krl_files: int = 0) -> list[dict]:
     """Annotate SSH keys/certificates against inventoried KRLs.
 
     Mirrors ``ssh-keygen -Q`` as measured on OpenSSH 9.6: explicit-key
@@ -2232,14 +2279,22 @@ def check_revocation(assets: list[dict]) -> list[dict]:
     ``revoked`` (with ``revocation_reasons`` / ``revoked_by``) or
     ``not_revoked_by_inventoried_krl`` -- only these KRLs were
     checked, which proves nothing about any other revocation list.
+    When ``malformed_krl_files`` is non-zero, every SSH asset not
+    proven revoked also carries ``revocation_check_incomplete``:
+    the malformed KRL's revocations are unknown, so
+    ``not_revoked_by_inventoried_krl`` / ``not_checked`` must not
+    be read as a complete revocation verdict.
     """
     krls = [a for a in assets if a.get("kind") == "ssh-krl"]
     for asset in assets:
         kind = asset.get("kind")
         if kind not in ("ssh-public-key", "ssh-certificate"):
             continue
+        asset.pop("revocation_check_incomplete", None)
         if not krls:
             asset["revocation_status"] = "not_checked"
+            if malformed_krl_files:
+                asset["revocation_check_incomplete"] = True
             continue
         if kind == "ssh-public-key":
             fp256 = asset.get("fingerprint_sha256")
@@ -2299,6 +2354,8 @@ def check_revocation(assets: list[dict]) -> list[dict]:
         else:
             asset["revocation_status"] = \
                 "not_revoked_by_inventoried_krl"
+            if malformed_krl_files:
+                asset["revocation_check_incomplete"] = True
     return assets
 
 
@@ -3630,6 +3687,7 @@ def _der_assets(raw: bytes, suffix: str) -> list[dict]:
 
 _INCOMPLETE_COUNTERS = ("files_failed", "malformed_pem_blocks",
                         "malformed_der_files", "malformed_ssh_lines",
+                        "malformed_krl_files",
                         "post_processing_failures",
                         "unhandled_pem_labels")
 
@@ -3643,8 +3701,9 @@ def exit_code_for_summary(summary: dict) -> tuple[int, bool, list, str]:
     found but the inventory is incomplete, so "clean" is unproven.
     Incomplete means any input was not evaluated or not classified:
     files_failed / malformed_pem_blocks / malformed_der_files /
-    malformed_ssh_lines / post_processing_failures /
-    unhandled_pem_labels non-empty, a missing target, or assets
+    malformed_ssh_lines / malformed_krl_files /
+    post_processing_failures / unhandled_pem_labels non-empty,
+    a missing target, or assets
     whose quantum vulnerability is unknown (an unmapped OID could
     be classical; unknown is never read as clean). Private-key
     blocks skipped by design do NOT make the inventory incomplete
@@ -3705,6 +3764,7 @@ def inventory(root: str | Path, now=None,
     private_skipped = 0
     pem_stats: dict = {}
     malformed_der_files: dict[str, int] = {}
+    malformed_krl_files: list[str] = []
     files_scanned = 0
     files_failed: list[str] = []
     # A missing target rglobs to zero files and used to exit a
@@ -3721,12 +3781,17 @@ def inventory(root: str | Path, now=None,
                 # other per-file failure, never skip silently.
                 files_failed.append(source)
                 continue
-            if raw.startswith(_KRL_MAGIC):
+            if _looks_like_krl(raw, path.name):
                 files_scanned += 1
                 krl = parse_krl(raw)
                 if krl:
                     krl["file"] = source
                     assets.append(krl)
+                else:
+                    # KRL evidence but no parse (backlog #55): name
+                    # it in the summary so its unknown revocations
+                    # cannot pass for a clean, complete inventory.
+                    malformed_krl_files.append(source)
                 continue
             suffix = path.suffix.lower()
             if suffix in _DER_SUFFIXES:
@@ -3776,6 +3841,15 @@ def inventory(root: str | Path, now=None,
             if sshd_cfg is not None:
                 assets.append(sshd_cfg)
             private_skipped += skipped
+            if path.name.lower() in _KRL_BASENAMES and not found \
+                    and not skipped and any(
+                        line.strip() and not line.lstrip().startswith("#")
+                        for line in text.splitlines()):
+                # Text revoked_keys that is neither a plain public-key
+                # list (sshd RevokedKeys accepts that form, inventoried
+                # above) nor comments/empty: a revoked list that
+                # recognises nothing must not pass silently either.
+                malformed_krl_files.append(source)
             if recognised_before is not None and recognised_before == (
                     len(assets), private_skipped,
                     sum(sum(c.values()) for c in pem_stats.values())):
@@ -3793,7 +3867,9 @@ def inventory(root: str | Path, now=None,
     post_processing_failures: list[str] = []
     for stage_name, stage in (
             ("link_chains", lambda: link_chains(assets)),
-            ("check_revocation", lambda: check_revocation(assets)),
+            ("check_revocation",
+             lambda: check_revocation(
+                 assets, malformed_krl_files=len(malformed_krl_files))),
             ("match_trust_lines",
              lambda: match_trust_lines(assets, now=moment)),
             ("match_sshd_config",
@@ -3932,6 +4008,9 @@ def inventory(root: str | Path, now=None,
                     "ssh_assets_revocation_not_checked": sum(
                         1 for a in assets
                         if a.get("revocation_status") == "not_checked"),
+                    "ssh_assets_revocation_check_incomplete": sum(
+                        1 for a in assets
+                        if a.get("revocation_check_incomplete")),
                     "ssh_trust_lines": sum(
                         1 for a in assets
                         if a.get("cert_authority_line")),
@@ -3986,6 +4065,7 @@ def inventory(root: str | Path, now=None,
                     "malformed_pem_blocks":
                         pem_stats.get("malformed_pem_blocks", {}),
                     "malformed_der_files": malformed_der_files,
+                    "malformed_krl_files": malformed_krl_files,
                     "malformed_ssh_lines":
                         pem_stats.get("malformed_ssh_lines", {}),
                     "files_failed": files_failed,
@@ -4015,6 +4095,15 @@ def inventory(root: str | Path, now=None,
                   "(revocation_status); not_revoked_by_inventoried_krl "
                   "means only these KRLs were checked, and a KRL "
                   "signature section is flagged, never verified. "
+                  "A file with KRL evidence (SSHKRL magic or a "
+                  "magic-shaped prefix, a .krl suffix, or a binary "
+                  "revoked_keys name) that does not parse is named "
+                  "in malformed_krl_files, makes the inventory "
+                  "incomplete, and flags SSH assets not proven "
+                  "revoked revocation_check_incomplete, since its "
+                  "revocations are unknown; a text revoked_keys "
+                  "file is inventoried as text (sshd RevokedKeys "
+                  "also accepts a plain public-key list). "
                   "SSH certificates are matched to cert-authority "
                   "trust lines in this tree only (trust_status); "
                   "no_ca_line_in_tree says nothing about system "
