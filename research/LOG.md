@@ -3,6 +3,52 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 46: scoring dedupe + saturation (issue #10 item 4)
+- Hypothesis: the readiness score misleads twice over — it floors
+  at 0 from nine high findings (9 and 90 indistinguishable), and
+  some lines count twice (pattern + manifest on `rsa>=4.9` = 2 high,
+  score 76; lockfile `"integrity": "sha1-..."` lines each a medium;
+  three README mention lines = 9 high, score 0).
+- Metric: fixture probes before/after; done-when from issue #10
+  (one vulnerable dependency = exactly one finding; 9 high result
+  differs from 90 high); full suite; corpus precision/recall
+  unchanged (corpus_eval untouched, mention false positives still
+  measured, not hidden).
+- Result: PASS -- `rsa>=4.9` now 1 manifest finding, score 83;
+  package-lock sha1 integrity lines 0 findings; README mentions
+  listed at full severity with `context: documentation`, capped
+  penalty 4/file, score 94; 9 high = 36, 90 high = 5 under
+  `round(100/(1+penalty/60))`, penalty 12/4 per deduplicated
+  scoring unit (manifest+lockfile same directory/ecosystem = one
+  unit; other directory/ecosystem separate). Weights are
+  maintainer-chosen, published as `score_formula` in every report;
+  the score is a triage ordering, not a percentage migrated.
+  Adversarial review then closed the false-clean holes exclusion
+  opened: executable manifests (Package.swift/Gemfile/Podfile/
+  Gradle/*.gemspec/*.podspec) pattern-scanned as code,
+  package.json/composer.json scripts scanned, unparseable
+  manifests fall back to the pattern pass and are reported,
+  requirements*.txt recognized as manifests, dependency names
+  normalized (eth_keys/eth-keys one unit), documentation findings
+  excluded from CBOM components (counted in metadata),
+  score_version 2 published (old linear scores not comparable),
+  corpus_eval prediction mirrors the manifest exclusion. Suite
+  185/185 (15 new).
+- Standards check (same run, secondary trackers dated 1-24 Dec
+  2026; primary sweep was 2026-12-28 on issue #1): FN-DSA/HQC
+  still no published draft, FIPS 203/204/205 still the only
+  approved PQC FIPS. No label changes.
+- Evaluation: 2026-12-30, same run.
+
+## 2026-12-30 — Iteration 45: scanner file coverage (issue #10 item 3)
+- Result (recorded late; merged PR #12, main b12c888): shared
+  `is_scannable_path` filter for scan + corpus_eval, suffixes
+  .php/.rb/.cs/.swift/.kt/.dart/.conf/.cfg/.ini/.properties and
+  extensionless sshd_config/ssh_config/.env(.variant) opened,
+  corpus 67 -> 73 snippets / 15 languages each naming its file,
+  precision 0.912 / recall 1.000 measured through the filter,
+  suite 170/170.
+
 ## 2026-12-30 — Iteration 44: OID coverage (backlog #46)
 - Hypothesis: HashSLH-DSA and composite ML-DSA keys/signatures read
   as unknown OIDs, and `_decode_oid` mis-decoded OIDs whose first

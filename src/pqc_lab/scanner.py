@@ -48,9 +48,14 @@ TEXT_SUFFIXES = {
     ".php", ".rb", ".swift", ".dart", ".sol", ".sh",
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml",
     ".conf", ".cfg", ".ini", ".properties", ".env",
+    # Executable manifests (issue #10 item 4): Gradle/Gemspec/
+    # Podspec files are code/DSL and are pattern-scanned as well as
+    # manifest-parsed.
+    ".gradle", ".gemspec", ".podspec",
 }
 # Extensionless (or dotfile) names that carry crypto configuration.
-TEXT_FILENAMES = {"sshd_config", "ssh_config", ".env"}
+TEXT_FILENAMES = {"sshd_config", "ssh_config", ".env",
+                  "gemfile", "podfile"}
 
 
 def is_scannable_path(path: str | Path) -> bool:
@@ -100,15 +105,208 @@ class Finding:
     line: int
     snippet: str
     recommendation: str
+    # "code" (source/config), "documentation" (.md mention), or
+    # "manifest" (dependency finding). Severity stays the algorithm's
+    # own severity in every context -- a documentation mention of RSA
+    # is still RSA in the CBOM -- context only changes score weight.
+    context: str = "code"
+    source: str = "pattern"
+    # Uniform schema with manifest findings (None for pattern ones).
+    dependency: str | None = None
+    ecosystem: str | None = None
+
+
+# --- Scoring (issue #10 item 4) -------------------------------------
+# The old linear score (100 - 12*high - 4*medium, floored at 0) hit 0
+# at nine high findings, so a project with 9 and one with 90 looked
+# identical, and double-counted lines (pattern + manifest on the same
+# dependency, sha1 integrity lines in lockfiles, .md mentions scored
+# like code) reached 0 even faster. The score is now:
+#
+#   penalty = 12*scored_high + 4*scored_medium + documentation_penalty
+#   score   = round(100 / (1 + penalty/60))
+#
+# scored_* count deduplicated scoring units (see _scoring_units):
+# manifest files are pattern-excluded, the same dependency in a
+# manifest and its lockfile in one directory/ecosystem is one unit,
+# and documentation mentions contribute a capped penalty of 4 per
+# .md file instead of 12 per mention. Examples: clean 100, one high
+# 83, nine high 36, ninety high 5, one medium 94, one .md file full
+# of mentions 94. The curve has diminishing returns and never quite
+# reaches 0, so larger exposures stay distinguishable. It is a triage
+# ordering, not a percentage migrated or a probability: the weights
+# (12/4/60) are maintainer-chosen constants, published here and in
+# every report (score_formula), not measured quantities.
+SCORE_FORMULA = ("round(100 / (1 + penalty/60)); "
+                 "penalty = 12*scored_high + 4*scored_medium "
+                 "+ documentation_penalty (4 per .md file with "
+                 "mentions, capped per file)")
+DOCUMENTATION_PENALTY_PER_FILE = 4
+_SEVERITY_WEIGHT = {"high": 12, "medium": 4, "info": 0}
+
+
+def _algorithm_families(algorithm: str) -> set[str]:
+    """Coarse families in an algorithm label, for overlap dedupe."""
+    label = algorithm.lower()
+    families = set()
+    if "rsa" in label:
+        families.add("rsa")
+    if "ecdsa" in label or "secp256k1" in label:
+        families.add("ecdsa")
+    if "ed25519" in label or "eddsa" in label:
+        families.add("ed25519")
+    if any(token in label for token in
+           ("x25519", "x448", "ecdh", "diffie-hellman")):
+        families.add("key-agreement")
+    if "sha-1" in label or "sha1" in label or "md5" in label:
+        families.add("legacy-hash")
+    return families
+
+
+def _dedupe_findings(findings: list[dict]) -> list[dict]:
+    """One finding per file/line/algorithm family (issue #10 item 4).
+
+    Exact duplicates (same file, line, algorithm, snippet -- e.g. a
+    dependency listed in two package.json sections resolving to the
+    same line) collapse to one. A pattern finding whose family
+    overlaps a manifest finding on the same file and line also
+    collapses, keeping the manifest finding (it names the dependency).
+    Manifest files are already excluded from the pattern pass, so the
+    overlap rule is a safety net, not the primary mechanism. Distinct
+    families on one line (RSA + Ed25519) and distinct dependencies on
+    one line both survive.
+    """
+    seen_exact: set[tuple] = set()
+    deduped: list[dict] = []
+    for finding in findings:
+        key = (finding["file"], finding["line"], finding["algorithm"],
+               finding["snippet"])
+        if key in seen_exact:
+            continue
+        seen_exact.add(key)
+        deduped.append(finding)
+    manifest_at: dict[tuple, set[str]] = {}
+    for finding in deduped:
+        if finding.get("source") == "manifest":
+            key = (finding["file"], finding["line"])
+            manifest_at.setdefault(key, set()).update(
+                _algorithm_families(finding["algorithm"]))
+    return [finding for finding in deduped
+            if finding.get("source") == "manifest"
+            or not (_algorithm_families(finding["algorithm"])
+                    & manifest_at.get((finding["file"],
+                                       finding["line"]), set()))]
+
+
+def _scoring_units(findings: list[dict]) -> tuple[int, int, int]:
+    """(scored_high, scored_medium, documentation_penalty).
+
+    Pattern findings in code/config count one unit each. Manifest
+    findings count once per (directory, ecosystem, dependency): the
+    same library in requirements.txt and its lockfile is one
+    exposure, while the same name in another directory or ecosystem
+    is a separate deployment. The highest severity wins for a unit.
+    Documentation (.md) findings count no units; each .md file with
+    mentions adds the capped documentation penalty instead, so docs
+    are visible in the score without a mention scoring like use.
+    Info findings (PQC libraries present) never deduct.
+    """
+    units: dict[tuple, str] = {}
+    documentation_files: set[str] = set()
+    for finding in findings:
+        severity = finding["severity"]
+        if severity not in ("high", "medium"):
+            continue
+        if finding.get("context") == "documentation":
+            documentation_files.add(finding["file"])
+            continue
+        if finding.get("source") == "manifest":
+            directory = str(Path(finding["file"]).parent)
+            # Same normalization as manifests._norm, so PyNaCl and
+            # eth_keys/eth-keys resolve to one scoring unit.
+            dependency = ((finding.get("dependency")
+                           or finding["snippet"])
+                          .strip().lower().replace("_", "-"))
+            key = ("manifest", directory,
+                   finding.get("ecosystem", "manifest"), dependency)
+        else:
+            key = ("pattern", finding["file"], finding["line"],
+                   finding["algorithm"])
+        current = units.get(key)
+        if current is None or (_SEVERITY_WEIGHT[severity]
+                               > _SEVERITY_WEIGHT[current]):
+            units[key] = severity
+    scored_high = sum(1 for sev in units.values() if sev == "high")
+    scored_medium = sum(1 for sev in units.values() if sev == "medium")
+    return (scored_high, scored_medium,
+            DOCUMENTATION_PENALTY_PER_FILE * len(documentation_files))
+
+
+
+def _manifest_parse_failed(path: Path, text: str) -> bool:
+    """True when a structured manifest does not parse at all.
+
+    A malformed package.json/pyproject.toml yields no manifest
+    findings; without a pattern-pass fallback the tree would score a
+    clean 100 for a file nobody actually parsed. Only formats with a
+    real parser (JSON/TOML) are checked; line-based manifests are
+    tolerant by construction.
+    """
+    name = path.name.lower()
+    if name.endswith(".json"):
+        try:
+            json.loads(text)
+        except ValueError:
+            return True
+    if name.endswith(".toml") or name in ("uv.lock", "poetry.lock",
+                                          "cargo.lock"):
+        try:
+            import tomllib
+            tomllib.loads(text)
+        except Exception:
+            return True
+    return False
+
+
+def _script_findings(path: Path, relative: Path, text: str) -> list[Finding]:
+    """Pattern findings in package.json/composer.json ``scripts``.
+
+    Scripts are executed commands (``openssl genpkey -algorithm
+    RSA``), so a declarative manifest still gets its scripts scanned
+    even though the rest of the file belongs to the manifest pass.
+    """
+    if path.name.lower() not in ("package.json", "composer.json"):
+        return []
+    try:
+        scripts = json.loads(text).get("scripts")
+    except (ValueError, AttributeError):
+        return []
+    if not isinstance(scripts, dict):
+        return []
+    lines = text.splitlines()
+    out: list[Finding] = []
+    for key, command in scripts.items():
+        if not isinstance(command, str):
+            continue
+        lineno = next((i for i, line in enumerate(lines, 1)
+                       if f'"{key}"' in line), 1)
+        for algo, sev, rec, pat in PATTERNS:
+            if pat.search(command):
+                out.append(Finding(
+                    algo, sev, str(relative), lineno,
+                    mask_snippet(f"script {key}: {command}")[:160], rec))
+    return out
 
 
 def scan(root: str | Path) -> dict:
-    from .manifests import _scan_manifests
+    from .manifests import (_scan_manifests, is_manifest_path,
+                            manifest_pattern_scanned)
 
     root = Path(root)
     findings: list[Finding] = []
+    unparsed_manifests: list[str] = []
     # Distinct files actually read, across the pattern pass and the
-    # manifest pass (a requirements.txt is read by both, counted once).
+    # manifest pass (a manifest file is read by the manifest pass).
     files_read: set[str] = set()
     for path in sorted(root.rglob("*")):
         # Filter on the path *inside* the scan root only (issue #10
@@ -126,27 +324,56 @@ def scan(root: str | Path) -> dict:
         except OSError:
             continue
         files_read.add(str(relative))
+        if is_manifest_path(path) and not manifest_pattern_scanned(path):
+            # Declarative manifest files belong to the manifest pass
+            # alone (issue #10 item 4): pattern-scanning them
+            # double-counts dependencies (rsa>=4.9 = pattern high +
+            # manifest high) and turns every lockfile
+            # "integrity": "sha1-..." line into a legacy-hash
+            # finding. Executable manifests (Package.swift, Gemfile,
+            # Podfile, Gradle, *.gemspec/*.podspec) fall through to
+            # the pattern pass below, with family-overlap dedupe.
+            # Two fallbacks keep exclusion from becoming false-clean:
+            # a manifest that does not parse is pattern-scanned and
+            # reported in unparsed_manifests, and package.json /
+            # composer.json scripts (executed commands) are scanned.
+            if _manifest_parse_failed(path, text):
+                unparsed_manifests.append(str(relative))
+            else:
+                findings.extend(_script_findings(path, relative, text))
+                continue
         for lineno, line in enumerate(text.splitlines(), 1):
             for algo, sev, rec, pat in PATTERNS:
                 if pat.search(line):
                     # Mask before truncating: truncating first could
                     # leave a partial secret at the snippet's edge.
                     snippet = mask_snippet(line.strip())[:160]
+                    context = ("documentation"
+                               if relative.suffix.lower() == ".md"
+                               else "code")
                     findings.append(Finding(algo, sev, str(relative),
-                                            lineno, snippet, rec))
+                                            lineno, snippet, rec,
+                                            context=context))
     manifest_findings, manifest_files = _scan_manifests(root)
     files_read |= manifest_files
     files_scanned = len(files_read)
-    all_findings = [asdict(f) for f in findings] + manifest_findings
+    raw_findings = [asdict(f) for f in findings] + manifest_findings
+    all_findings = _dedupe_findings(raw_findings)
     high = sum(1 for f in all_findings if f["severity"] == "high")
     medium = sum(1 for f in all_findings if f["severity"] == "medium")
     info = sum(1 for f in all_findings if f["severity"] == "info")
-    # Readiness score: 100 = no vulnerable patterns found (triage only).
-    # Info findings (PQC libraries present) do not deduct. A scan that
-    # read 0 files gets no score at all (None, JSON null) instead of a
+    documentation = sum(1 for f in all_findings
+                        if f.get("context") == "documentation")
+    scored_high, scored_medium, documentation_penalty = \
+        _scoring_units(all_findings)
+    penalty = (12 * scored_high + 4 * scored_medium
+               + documentation_penalty)
+    # Readiness score: 100 = no vulnerable patterns found (triage
+    # only; see SCORE_FORMULA above for the diminishing-returns curve
+    # and its maintainer-chosen weights). A scan that read 0 files
+    # gets no score at all (None, JSON null) instead of a
     # clean-looking 100: nothing was examined, so nothing was proven.
-    score = (max(0, 100 - high * 12 - medium * 4)
-             if files_scanned else None)
+    score = (round(100 / (1 + penalty / 60)) if files_scanned else None)
     by_algo: dict[str, int] = {}
     for f in all_findings:
         by_algo[f["algorithm"]] = by_algo.get(f["algorithm"], 0) + 1
@@ -155,8 +382,24 @@ def scan(root: str | Path) -> dict:
         "files_scanned": files_scanned,
         "findings": all_findings,
         "summary": {"total": len(all_findings), "high": high, "medium": medium, "info": info,
-                    "manifest_findings": len(manifest_findings), "by_algorithm": by_algo},
+                    "manifest_findings": sum(
+                        1 for f in all_findings
+                        if f.get("source") == "manifest"),
+                    "documentation_findings": documentation,
+                    "scored_high": scored_high,
+                    "scored_medium": scored_medium,
+                    "documentation_penalty": documentation_penalty,
+                    "score_penalty": penalty,
+                    "findings_before_dedupe": len(raw_findings),
+                    "duplicates_removed": (len(raw_findings)
+                                           - len(all_findings)),
+                    "unparsed_manifests": unparsed_manifests,
+                    "by_algorithm": by_algo},
         "readiness_score": score,
+        # Version 2 = diminishing-returns formula (iteration 46);
+        # scores from the old linear formula are not comparable.
+        "score_version": 2,
+        "score_formula": SCORE_FORMULA,
         "nist_ir_8547_timeline": "NIST IR 8547 (final, Oct 2026): quantum-vulnerable algorithms (RSA, ECDSA/EdDSA, DH/ECDH) deprecated after 2030 and disallowed after 2035.",
         "caveat": "Pattern triage only. No findings does not prove post-quantum readiness; findings require human review of context, key lifetimes, and harvest-now-decrypt-later exposure.",
     }
@@ -173,6 +416,23 @@ def to_markdown(report: dict) -> str:
          "so no readiness claim is made"
          if report["readiness_score"] is None else
          f"- Readiness score (triage): **{report['readiness_score']}/100**"),
+    ]
+    summary = report.get("summary", {})
+    if summary.get("documentation_findings"):
+        lines.append(
+            f"- Documentation mentions: "
+            f"{summary['documentation_findings']} finding(s) in .md "
+            f"files, capped penalty "
+            f"{summary.get('documentation_penalty', 0)} (listed below "
+            f"at full severity, not scored like code)")
+    if summary.get("unparsed_manifests"):
+        lines.append(
+            "- Unparsed manifests (pattern-scanned as fallback): "
+            + ", ".join(summary["unparsed_manifests"]))
+    if report.get("score_formula"):
+        lines.append(f"- Score formula: `{report['score_formula']}` "
+                     "(triage ordering, not a percentage migrated)")
+    lines += [
         "",
         f"> {report['caveat']}",
         "",

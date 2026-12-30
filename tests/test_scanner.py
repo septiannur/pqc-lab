@@ -219,3 +219,182 @@ class TestFileCoverageIssue10Item3(unittest.TestCase):
         opened = {f["file"] for f in report["findings"]}
         self.assertEqual(opened, set(files) - {"blob.bin", "backup.env.gz"})
         self.assertEqual(report["files_scanned"], len(files) - 2)
+
+
+class TestScoringIssue10Item4(unittest.TestCase):
+    """Score saturation + double-counting (issue #10 item 4)."""
+
+    def _scan(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = Path(tmp, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            return scan(tmp)
+
+    def test_one_vulnerable_dependency_is_exactly_one_finding(self):
+        report = self._scan({"requirements.txt": "rsa>=4.9\n"})
+        self.assertEqual(report["summary"]["total"], 1)
+        self.assertEqual(report["findings"][0]["source"], "manifest")
+        self.assertEqual(report["summary"]["scored_high"], 1)
+        self.assertEqual(report["readiness_score"], 83)
+        self.assertEqual(report["files_scanned"], 1)
+
+    def test_lockfile_integrity_sha1_is_not_a_finding(self):
+        report = self._scan({"package-lock.json":
+                             '{\n"integrity": "sha1-abc",\n'
+                             '"integrity": "sha1-def"\n}\n'})
+        self.assertEqual(report["summary"]["total"], 0)
+        self.assertEqual(report["readiness_score"], 100)
+        self.assertEqual(report["files_scanned"], 1)
+
+    def test_nine_high_differs_from_ninety_high(self):
+        nine = self._scan({"a.py": "x = 'RSA'\n" * 9})
+        ninety = self._scan({"a.py": "x = 'RSA'\n" * 90})
+        self.assertEqual(nine["readiness_score"], 36)
+        self.assertEqual(ninety["readiness_score"], 5)
+        self.assertLess(ninety["readiness_score"],
+                        nine["readiness_score"])
+        # Monotonic and bounded across the range.
+        scores = [self._scan({"a.py": "x = 'RSA'\n" * n})
+                  ["readiness_score"] for n in (0, 1, 2, 5, 20, 200)]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertTrue(all(0 < score <= 100 for score in scores))
+
+    def test_documentation_mentions_capped_per_file(self):
+        report = self._scan(
+            {"README.md": "We use RSA and Ed25519 and ECDSA.\n" * 3})
+        self.assertEqual(report["summary"]["documentation_findings"], 9)
+        self.assertEqual(report["summary"]["scored_high"], 0)
+        self.assertEqual(report["summary"]["documentation_penalty"], 4)
+        self.assertEqual(report["readiness_score"], 94)
+        # Severity stays the algorithm's own (CBOM honesty); only the
+        # score weight changes with context.
+        self.assertTrue(all(f["severity"] == "high"
+                            for f in report["findings"]))
+        self.assertTrue(all(f["context"] == "documentation"
+                            for f in report["findings"]))
+        # A second .md file adds one more capped penalty, not 9 more.
+        two = self._scan({"README.md": "RSA\n" * 9,
+                          "docs/guide.md": "Ed25519\n" * 9})
+        self.assertEqual(two["summary"]["documentation_penalty"], 8)
+
+    def test_manifest_and_lockfile_same_dependency_one_unit(self):
+        report = self._scan({
+            "requirements.txt": "rsa>=4.9\n",
+            "Pipfile.lock": '{"default": {"rsa": {"version": "==4.9"}}}',
+        })
+        self.assertEqual(report["summary"]["total"], 2)
+        self.assertEqual(report["summary"]["scored_high"], 1)
+        self.assertEqual(report["readiness_score"], 83)
+        # Same dependency in another directory is a separate unit.
+        two_dirs = self._scan({"a/requirements.txt": "rsa\n",
+                               "b/requirements.txt": "rsa\n"})
+        self.assertEqual(two_dirs["summary"]["scored_high"], 2)
+        # Same name in another ecosystem is a separate unit.
+        two_eco = self._scan({
+            "requirements.txt": "ecdsa\n",
+            "package.json": '{"dependencies": {"elliptic": "1"}}',
+        })
+        self.assertEqual(two_eco["summary"]["scored_high"], 2)
+
+    def test_duplicate_dependency_sections_collapse(self):
+        report = self._scan({"package.json":
+                             '{"dependencies": {"elliptic": "1"},'
+                             ' "devDependencies": {"elliptic": "1"}}'})
+        self.assertEqual(report["summary"]["total"], 1)
+        # Distinct dependencies on one line both survive.
+        two = self._scan({"package.json":
+                          '{"dependencies": {"elliptic": "1",'
+                          ' "tweetnacl": "1"}}'})
+        self.assertEqual(two["summary"]["total"], 2)
+
+    def test_code_findings_still_score_per_finding(self):
+        report = self._scan({"a.py": "x = 'RSA Ed25519'\n"
+                                     "y = 'SHA1'\n"})
+        self.assertEqual(report["summary"]["scored_high"], 2)
+        self.assertEqual(report["summary"]["scored_medium"], 1)
+        self.assertIn("score_formula", report)
+        self.assertIn("Score formula", to_markdown(report))
+
+
+class TestScoringReviewFixes(unittest.TestCase):
+    """Adversarial-review fixes on top of item 4 (no false-clean)."""
+
+    def _scan(self, files):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = Path(tmp, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            return scan(tmp)
+
+    def test_executable_manifests_are_pattern_scanned(self):
+        for name, code in {
+                "Package.swift": "let k = Curve25519.KeyAgreement"
+                                 ".PrivateKey()\n",
+                "Gemfile": "key = OpenSSL::PKey::RSA.new(2048)\n",
+                "Podfile": "# RSA\n",
+                "build.gradle": "def k = 'ECDSA'\n",
+                "a.gemspec": "# Ed25519\n",
+                "a.podspec": "# Ed25519\n"}.items():
+            report = self._scan({name: code})
+            self.assertGreaterEqual(report["summary"]["total"], 1, name)
+            self.assertLess(report["readiness_score"], 100, name)
+
+    def test_package_json_scripts_scanned_deps_not_doubled(self):
+        report = self._scan({"package.json":
+                             '{"scripts": {"gen": "openssl genpkey '
+                             '-algorithm RSA"}, "dependencies": '
+                             '{"elliptic": "1"}}'})
+        algos = sorted(f["algorithm"] for f in report["findings"])
+        self.assertEqual(algos, ["ECDSA/secp256k1", "RSA"])
+        self.assertEqual(report["summary"]["scored_high"], 2)
+
+    def test_malformed_manifest_falls_back_to_pattern_pass(self):
+        report = self._scan({"package.json": '{not json "RSA"'})
+        self.assertEqual(report["summary"]["unparsed_manifests"],
+                         ["package.json"])
+        self.assertEqual(report["summary"]["total"], 1)
+        self.assertLess(report["readiness_score"], 100)
+        self.assertIn("Unparsed manifests", to_markdown(report))
+
+    def test_requirements_variants_are_manifests(self):
+        report = self._scan({"requirements.txt": "rsa\n",
+                             "requirements-dev.txt": "rsa\n"})
+        self.assertEqual(report["summary"]["total"], 2)
+        self.assertEqual(report["summary"]["scored_high"], 1)
+        self.assertTrue(all(f["source"] == "manifest"
+                            for f in report["findings"]))
+
+    def test_dependency_name_normalization_one_unit(self):
+        report = self._scan({
+            "requirements.txt": "eth_keys\n",
+            "Pipfile.lock": '{"default": {"eth-keys": '
+                            '{"version": "==1"}}}'})
+        self.assertEqual(report["summary"]["scored_high"], 1)
+
+    def test_documentation_not_a_cbom_asset(self):
+        from pqc_lab.cbom import to_cbom
+        report = self._scan({"README.md": "RSA Ed25519\n" * 3})
+        cbom = to_cbom(report)
+        self.assertEqual(cbom["components"], [])
+        props = {p["name"]: p["value"]
+                 for p in cbom["metadata"]["properties"]}
+        self.assertEqual(
+            props["pqc-lab:documentation-findings-excluded"], "6")
+        self.assertIn("Documentation mentions", to_markdown(report))
+
+    def test_score_version_and_bankers_rounding_pinned(self):
+        report = self._scan({"a.py": "x = 'RSA'\n" * 3})
+        self.assertEqual(report["score_version"], 2)
+        # penalty 36 -> 62.5 -> Python round() gives 62, pinned.
+        self.assertEqual(report["readiness_score"], 62)
+        self.assertEqual(report["summary"]["duplicates_removed"], 0)
+
+    def test_manifest_suffix_variants_not_double_counted(self):
+        for name in ("App.fsproj", "App.vbproj", "Lib.podspec.json"):
+            report = self._scan(
+                {name: '<PackageReference Include="NBitcoin" '
+                       'Version="1"/>\n'})
+            self.assertLessEqual(report["summary"]["total"], 1, name)

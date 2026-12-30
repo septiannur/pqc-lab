@@ -38,7 +38,35 @@ PYTHONPATH=src python3 -m pqc_lab.scanner examples/vulnerable-app --json report.
 
 Detects RSA, ECDSA (P-256/P-384/P-521/secp256k1), Ed25519, DH/ECDH (and legacy SHA-1/MD5)
 patterns, emits JSON + Markdown reports and a triage readiness score
-(100 = no vulnerable patterns found). The terminal summary and both
+(100 = no vulnerable patterns found). The score is
+`round(100 / (1 + penalty/60))` with
+`penalty = 12*scored_high + 4*scored_medium + documentation_penalty`
+(issue #10 item 4): diminishing returns, so nine high findings score
+36 and ninety score 5 instead of both flooring at 0. Scoring units
+are deduplicated — a manifest file is read by the manifest pass
+only (one vulnerable dependency is exactly one finding, and
+lockfile `"integrity": "sha1-..."` lines are not legacy-hash
+findings), the same dependency in a manifest and its lockfile in
+one directory/ecosystem is one unit, and `.md` mentions stay listed
+at their algorithm's severity but add a capped penalty of 4 per
+file instead of scoring like code. The weights are
+maintainer-chosen constants, published in every report as
+`score_formula`; the score is a triage ordering, not a percentage
+migrated; scores from the old linear formula (`score_version` 1,
+implicit) are not comparable with version 2, and PQC/`info`
+findings give no credit against classical ones. Executable
+manifests (`Package.swift`, `Gemfile`, `Podfile`, Gradle,
+`*.gemspec`/`*.podspec`) are pattern-scanned as code as well as
+manifest-parsed, `package.json`/`composer.json` scripts are
+scanned, and a manifest that does not parse falls back to the
+pattern pass and is reported in `unparsed_manifests` — exclusion
+must not become false-clean. Remaining trade-off: crypto named in
+a declarative manifest outside a dependency entry or script (a
+`pyproject.toml` comment, a `package.json` description) is not
+pattern-scanned, and `dependency_kind` (direct/dev/transitive) is
+reported but not weighted. Documentation findings are excluded
+from CBOM algorithm components (counted in CBOM metadata), since a
+mention is not a cryptographic asset in use. The terminal summary and both
 reports state `files_scanned`; a scan that read 0 files gets **no score**
 (`readiness_score: null`, "not scored" in Markdown) rather than a
 clean-looking 100. Snippets in reports mask long hex/base64 runs
