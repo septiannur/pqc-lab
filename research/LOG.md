@@ -3,6 +3,46 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 49: SSH out-of-range dates (issue #10 item 7)
+- Hypothesis: one well-formed SSH certificate with a uint64
+  validity bound outside the representable calendar range ends the
+  whole key inventory, losing every other asset in the tree.
+- Metric: issue #10 done-when -- a tree with such a certificate
+  next to a normal public key still lists both; boundary semantics
+  unchanged; full suite.
+- Result: PASS -- reproduced first (valid_before=2**64-2
+  OverflowError, valid_after huge OverflowError, year-10000 bound
+  ValueError, each aborting inventory_text). SSH certificates now
+  always carry raw valid_after_epoch/valid_before_epoch; an
+  out-of-range bound is noted with no invented calendar date, and
+  evaluate_validity compares the epoch exactly (integer
+  microseconds), so a start beyond year 9999 reads not_yet_valid
+  instead of vanishing, and always:forever stays unflagged. KRL
+  generated epoch gets the same treatment (KRL kept, revocations
+  still count; previously the whole KRL dropped as malformed).
+  Guards: one malformed SSH line, file, or cross-asset stage
+  (link_chains/check_revocation/trust matching) cannot end the
+  run -- counted/named in the summary (malformed_ssh_lines /
+  files_failed / post_processing_failures), never silent, failed
+  stage annotations may be partial. CBOM carries no invented
+  notValidAfter for such a certificate, and keeps the raw epochs
+  as structured properties. Adversarial review before push
+  (FAIL-light, then fixed): an X.509 GeneralizedTime bound pushed
+  out of range by its zone offset lost the whole asset (silently
+  as .der) -- bound now omitted with a validity note, asset kept;
+  truncated SSH lines returning None are now counted like
+  exception-raising ones; summary counts
+  ssh_certificates_not_yet_valid; re-evaluation clears stale
+  verdicts; one previously vacuous truncation test now really
+  truncates. New backlog #53-55 from that review (exit-code
+  false-clean, unbounded verify exponent, silent malformed
+  KRL/DER). Suite 218/218 (12 new).
+  Issue #10 items 1-7 are now all done.
+- Standards check (secondary trackers through mid/late Dec 2026):
+  FN-DSA/HQC still without a published draft; FIPS 203/204/205
+  remain the only PQC FIPS. Labels unchanged.
+- Evaluation: 2026-12-30, same run.
+
 ## 2026-12-30 — Iteration 48: web3_cost EIP-7623 calldata floor (issue #10 item 6)
 - Hypothesis: the web3 cost model underprices data-posting PQC
   transactions because it only knows the standard 16 gas/non-zero

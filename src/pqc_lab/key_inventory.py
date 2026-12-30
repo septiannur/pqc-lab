@@ -443,9 +443,14 @@ def _parse_time(tag: int, content: bytes) -> str | None:
         moment = datetime(year, int(month), int(day), int(hour),
                           int(minute), int(second or 0),
                           tzinfo=timezone(offset))
-    except ValueError:
+        # A zone offset can push a year-9999 (or year-1) bound out
+        # of the representable range in UTC; that bound is absent,
+        # never a reason to lose the whole asset (issue #10 item 7
+        # class, found in adversarial review of iteration 49).
+        return moment.astimezone(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):
         return None
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _algorithm_of(spki_content: bytes) -> dict:
@@ -741,6 +746,21 @@ def _coerce_now(now) -> datetime:
     return moment.astimezone(timezone.utc)
 
 
+def _epoch_iso(value: int) -> str | None:
+    """ISO date for an epoch second, or None when unrepresentable.
+
+    OpenSSH validity/generated fields are uint64, so a well-formed
+    blob can carry values no calendar here can name (year > 9999, or
+    beyond the platform time_t). Those are kept as raw epochs by the
+    callers, never guessed into a date and never allowed to raise.
+    """
+    try:
+        return datetime.fromtimestamp(
+            value, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def evaluate_validity(asset: dict, now, expiring_within_days: int = 30) -> dict:
     """Annotate a certificate asset with validity_status vs ``now``.
 
@@ -748,10 +768,45 @@ def evaluate_validity(asset: dict, now, expiring_within_days: int = 30) -> dict:
     Boundaries: ``now == not_valid_before`` is valid, ``now ==
     not_valid_after`` is expiring (0 days left), expired only after it,
     and expiring includes exactly ``expiring_within_days`` remaining.
+
+    SSH certificates carry raw ``valid_after_epoch`` /
+    ``valid_before_epoch`` (0 = from the epoch, 2**64-1 = forever);
+    those are compared as integers so an out-of-calendar-range bound
+    still decides not-yet-valid / expired correctly instead of
+    vanishing from the string bounds.
     """
     if expiring_within_days < 0:
         raise ValueError("expiring_within_days must be >= 0")
     moment = _coerce_now(now)
+    # Re-evaluation must not leave a stale verdict behind.
+    asset.pop("validity_status", None)
+    asset.pop("days_until_expiry", None)
+    if "valid_after_epoch" in asset or "valid_before_epoch" in asset:
+        start = asset.get("valid_after_epoch") or 0
+        end = asset.get("valid_before_epoch")
+        if end == 2 ** 64 - 1:
+            end = None  # forever: no expiry bound
+        if not start and end is None:
+            return asset  # always:forever carries no flag
+        # Exact integer microseconds: float timestamps would blur
+        # sub-second boundaries and huge end values alike.
+        delta = moment - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        now_us = ((delta.days * 86400 + delta.seconds) * 1_000_000
+                  + delta.microseconds)
+        if start and now_us < start * 1_000_000:
+            status = "not_yet_valid"
+        elif end is not None and now_us > end * 1_000_000:
+            status = "expired"
+        elif end is not None and end * 1_000_000 - now_us <= \
+                expiring_within_days * 86400 * 1_000_000:
+            status = "expiring"
+        else:
+            status = "valid"
+        asset["validity_status"] = status
+        if end is not None:
+            asset["days_until_expiry"] = \
+                (end * 1_000_000 - now_us) // (86400 * 1_000_000)
+        return asset
     bounds = {}
     for field in ("not_valid_before", "not_valid_after"):
         if asset.get(field):
@@ -825,6 +880,12 @@ def _certificate_asset(der: bytes) -> dict:
                 parsed = _parse_time(tag, content)
                 if parsed:
                     asset[field] = parsed
+                else:
+                    # Bound present but unrepresentable/unparseable:
+                    # the asset stays, the gap is named.
+                    asset.setdefault("validity_notes", []).append(
+                        f"{field} present but not a representable "
+                        "calendar date; bound omitted, not guessed")
     dns_names = _san_dns_names(tbs, idx)
     if dns_names:
         asset["subject_alt_names"] = dns_names
@@ -1132,14 +1193,31 @@ def _ssh_certificate_asset(cert_type: str, blob: bytes) -> dict | None:
     asset["subject_key_fingerprint_sha1"] = hashlib.sha1(
         plain_blob).hexdigest()
     # 0 = valid from the epoch, 2**64-1 = forever (ssh-keygen -V
-    # always:forever); neither bound is an expiry claim.
+    # always:forever); neither bound is an expiry claim. Raw epochs
+    # are always kept: a bound outside the representable calendar
+    # range (issue #10 item 7) gets a note and no invented date, and
+    # evaluate_validity still compares it exactly.
     notes: list[str] = []
+    asset["valid_after_epoch"] = valid_after
+    asset["valid_before_epoch"] = valid_before
     if valid_after:
-        asset["not_valid_before"] = datetime.fromtimestamp(
-            valid_after, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso = _epoch_iso(valid_after)
+        if iso is None:
+            notes.append(
+                f"valid_after epoch {valid_after} is outside the "
+                "representable calendar range; raw epoch kept, no "
+                "calendar date claimed")
+        else:
+            asset["not_valid_before"] = iso
     if valid_before != 2 ** 64 - 1:
-        asset["not_valid_after"] = datetime.fromtimestamp(
-            valid_before, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso = _epoch_iso(valid_before)
+        if iso is None:
+            notes.append(
+                f"valid_before epoch {valid_before} is outside the "
+                "representable calendar range; raw epoch kept, no "
+                "calendar date claimed")
+        else:
+            asset["not_valid_after"] = iso
     if valid_after and valid_before != 2 ** 64 - 1 \
             and valid_after > valid_before:
         notes.append("validity window is empty (after > before)")
@@ -2000,9 +2078,18 @@ def parse_krl(data: bytes) -> dict | None:
             "fingerprint_sha1": [], "fingerprint_sha256": [],
             "extensions": [], "signature_sections": 0,
         }
+        asset["generated_epoch"] = generated
         if generated:
-            asset["generated_date"] = datetime.fromtimestamp(
-                generated, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso = _epoch_iso(generated)
+            if iso is None:
+                # Keep the KRL (its revocations still count); only
+                # the calendar rendering is out of range.
+                notes.append(
+                    f"KRL generated epoch {generated} is outside "
+                    "the representable calendar range; raw epoch "
+                    "kept, no calendar date claimed")
+            else:
+                asset["generated_date"] = iso
         if comment:
             asset["comment"] = comment
         if flags:
@@ -3226,7 +3313,9 @@ def inventory_text(text: str, source: str, now=None,
     PEM blocks whose label has no parser, and handled-label blocks
     that fail to parse, are counted by label into ``stats`` (keys
     ``unhandled_pem_labels`` / ``malformed_pem_blocks``) when given,
-    so absence is never mistaken for a clean tree.
+    as are SSH lines of a known type that do not parse as that key
+    (``malformed_ssh_lines``, by type), so absence is never
+    mistaken for a clean tree.
     """
     assets: list[dict] = []
     private_skipped = 0
@@ -3276,7 +3365,7 @@ def inventory_text(text: str, source: str, now=None,
                 asset = _algorithm_of(content)
                 asset["kind"] = "public-key"
                 found = [asset]
-        except (ValueError, binascii.Error, IndexError):
+        except (ValueError, binascii.Error, IndexError, OverflowError):
             # Malformed block: not an asset, never guessed -- but
             # counted, so it cannot pass for a clean tree either.
             count("malformed_pem_blocks", label)
@@ -3287,18 +3376,32 @@ def inventory_text(text: str, source: str, now=None,
             asset["file"] = source
             assets.append(asset)
     for line in text.splitlines():
-        parsed = _parse_ssh_line(line)
-        if parsed is None:
-            continue
-        key_type, blob_b64, context = parsed
-        asset = _ssh_asset(key_type, blob_b64)
-        if asset:
+        key_type = "unknown"
+        try:
+            parsed = _parse_ssh_line(line)
+            if parsed is None:
+                continue
+            key_type, blob_b64, context = parsed
+            asset = _ssh_asset(key_type, blob_b64)
+            if asset is None:
+                # Known type + plausible blob that does not parse
+                # as that key: malformed, counted by type so it
+                # cannot pass for a clean tree either.
+                count("malformed_ssh_lines", key_type)
+                continue
             if context:
                 _annotate_line_context(asset, context)
             if now is not None and asset.get("kind") == "ssh-certificate":
                 evaluate_validity(asset, now, expiring_within_days)
-            asset["file"] = source
-            assets.append(asset)
+        except (ValueError, OverflowError, IndexError,
+                UnicodeDecodeError):
+            # One malformed SSH line must not end the inventory
+            # (issue #10 item 7); counted by type, never silent.
+            # Assets already collected from this file stay.
+            count("malformed_ssh_lines", key_type)
+            continue
+        asset["file"] = source
+        assets.append(asset)
     return assets, private_skipped
 
 
@@ -3321,11 +3424,11 @@ def _der_asset(raw: bytes) -> dict | None:
                 continue
             try:
                 return _certificate_asset(data)
-            except ValueError:
+            except (ValueError, OverflowError):
                 asset = _algorithm_of(content)
                 asset["kind"] = "public-key"
                 return asset
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, OverflowError):
             continue
     return None
 
@@ -3347,45 +3450,69 @@ def inventory(root: str | Path, now=None,
     private_skipped = 0
     pem_stats: dict = {}
     files_scanned = 0
+    files_failed: list[str] = []
     for path in paths:
+        source = (str(path.relative_to(root))
+                  if root.is_dir() else path.name)
         try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
-        source = str(path.relative_to(root)) if root.is_dir() else path.name
-        if raw.startswith(_KRL_MAGIC):
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if raw.startswith(_KRL_MAGIC):
+                files_scanned += 1
+                krl = parse_krl(raw)
+                if krl:
+                    krl["file"] = source
+                    assets.append(krl)
+                continue
+            if b"\x00" in raw[:4096]:
+                if path.suffix.lower() not in _DER_SUFFIXES:
+                    continue  # binary, and not a DER-named file: out of scope
+                files_scanned += 1
+                asset = _der_asset(raw)
+                if asset and asset.get("kind") == "certificate":
+                    evaluate_validity(asset, moment, expiring_within_days)
+                if asset:
+                    asset["file"] = source
+                    assets.append(asset)
+                continue
             files_scanned += 1
-            krl = parse_krl(raw)
-            if krl:
-                krl["file"] = source
-                assets.append(krl)
-            continue
-        if b"\x00" in raw[:4096]:
-            if path.suffix.lower() not in _DER_SUFFIXES:
-                continue  # binary, and not a DER-named file: out of scope
-            files_scanned += 1
-            asset = _der_asset(raw)
-            if asset and asset.get("kind") == "certificate":
-                evaluate_validity(asset, moment, expiring_within_days)
-            if asset:
-                asset["file"] = source
-                assets.append(asset)
-            continue
-        files_scanned += 1
-        text = raw.decode("utf-8", "ignore")
-        texts[source] = text
-        found, skipped = inventory_text(
-            text, source, now=moment,
-            expiring_within_days=expiring_within_days, stats=pem_stats)
-        assets.extend(found)
-        sshd_cfg = parse_sshd_config(text, source)
-        if sshd_cfg is not None:
-            assets.append(sshd_cfg)
-        private_skipped += skipped
-    link_chains(assets)
-    check_revocation(assets)
-    match_trust_lines(assets, now=moment)
-    match_sshd_config(assets, texts)
+            text = raw.decode("utf-8", "ignore")
+            texts[source] = text
+            found, skipped = inventory_text(
+                text, source, now=moment,
+                expiring_within_days=expiring_within_days, stats=pem_stats)
+            assets.extend(found)
+            sshd_cfg = parse_sshd_config(text, source)
+            if sshd_cfg is not None:
+                assets.append(sshd_cfg)
+            private_skipped += skipped
+        except (ValueError, OverflowError, IndexError,
+                UnicodeDecodeError):
+            # One bad file must not end the whole inventory
+            # (issue #10 item 7). Per-asset guards above keep
+            # partial results for the common cases; a failure
+            # outside them can still lose this file's assets,
+            # so the file is named in the summary and the gap
+            # is never silent.
+            files_failed.append(source)
+    post_processing_failures: list[str] = []
+    for stage_name, stage in (
+            ("link_chains", lambda: link_chains(assets)),
+            ("check_revocation", lambda: check_revocation(assets)),
+            ("match_trust_lines",
+             lambda: match_trust_lines(assets, now=moment)),
+            ("match_sshd_config",
+             lambda: match_sshd_config(assets, texts))):
+        try:
+            stage()
+        except (ValueError, OverflowError, IndexError, KeyError,
+                UnicodeDecodeError):
+            # A cross-asset stage choking on one asset must not
+            # lose the whole report; the stage is named in the
+            # summary and its annotations may be partial.
+            post_processing_failures.append(stage_name)
     # Strip internal bitmap integers from the serialized report;
     # matching above already used them exactly.
     assets = [_public_krl(a) if a.get("kind") == "ssh-krl" else a
@@ -3478,6 +3605,11 @@ def inventory(root: str | Path, now=None,
                         1 for a in assets
                         if a.get("kind") == "ssh-certificate"
                         and a.get("validity_status") == "expiring"),
+                    "ssh_certificates_not_yet_valid": sum(
+                        1 for a in assets
+                        if a.get("kind") == "ssh-certificate"
+                        and a.get("validity_status")
+                        == "not_yet_valid"),
                     "ssh_certificates_signature_verified": sum(
                         1 for a in assets
                         if a.get("kind") == "ssh-certificate"
@@ -3554,7 +3686,12 @@ def inventory(root: str | Path, now=None,
                     "unhandled_pem_labels":
                         pem_stats.get("unhandled_pem_labels", {}),
                     "malformed_pem_blocks":
-                        pem_stats.get("malformed_pem_blocks", {})},
+                        pem_stats.get("malformed_pem_blocks", {}),
+                    "malformed_ssh_lines":
+                        pem_stats.get("malformed_ssh_lines", {}),
+                    "files_failed": files_failed,
+                    "post_processing_failures":
+                        post_processing_failures},
         "caveat": "Algorithm/name/validity/SAN inventory: expiry is "
                   "evaluated against evaluated_at, issuer linkage is by "
                   "name/key-identifier match within this inventory, and "
@@ -3606,7 +3743,16 @@ def inventory(root: str | Path, now=None,
                   "parser and malformed handled-label blocks are "
                   "counted by label in the summary "
                   "(unhandled_pem_labels / malformed_pem_blocks), "
-                  "never silently dropped. "
+                  "never silently dropped. SSH certificate/KRL "
+                  "epochs outside the representable calendar range "
+                  "are kept as raw epochs with a note and no "
+                  "invented date; validity is still compared "
+                  "exactly. One malformed SSH line, file or "
+                  "cross-asset stage cannot end the inventory: "
+                  "each is counted/named in the summary "
+                  "(malformed_ssh_lines / files_failed / "
+                  "post_processing_failures), and annotations "
+                  "from a failed stage may be partial. "
                   "Private-key blocks are counted, never parsed.",
     }
 
