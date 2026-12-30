@@ -310,7 +310,14 @@ chain depth), signature verification against the issuer key in pure
 Python (RSA PKCS#1 v1.5 + RSA-PSS, ECDSA P-256/P-384/P-521/secp256k1,
 Ed25519, DSA — `signature_status` verified / invalid /
 unverifiable_here / not_checked; Ed448 and ML-DSA/SLH-DSA signatures
-are unverifiable here, never guessed; a self-issued certificate is
+are unverifiable here, never guessed; RSA/DSA verification refuses
+oversized or implausible keys before computing (RSA modulus over
+16384 bits or exponent over 256 bits, DSA p over 8192 or q over 512
+bits, exponent below 3/even/not below modulus, DSA q/g/y not below
+p or g/y below 2 -- status unverifiable_here, never verified or
+invalid, while the key itself is still inventoried as an asset; the
+same guard covers SSH certificate CA keys, where an e=1 CA key
+previously "verified" a crafted signature); a self-issued certificate is
 only called self-signed when its signature verifies, and an ambiguous
 issuer name is resolved only when exactly one candidate key verifies),
 basicConstraints/keyUsage extraction (present / absent / malformed
