@@ -1035,7 +1035,8 @@ def _ssh_str(field):
 
 def _constructed_cert(critical=b"", ca_type=b"ssh-ed25519",
                       ca_fields=(b"\x07" * 32,), sig_alg=b"ssh-ed25519",
-                      cert_kind=1, principals=(b"erin",)):
+                      cert_kind=1, principals=(b"erin",),
+                      valid_after=0, valid_before=2 ** 64 - 1):
     blob = b"".join([
         _ssh_str(b"ssh-xmss-cert-v01@openssh.com"),
         _ssh_str(b"\x01" * 32),          # nonce
@@ -1044,8 +1045,8 @@ def _constructed_cert(critical=b"", ca_type=b"ssh-ed25519",
         struct.pack(">I", cert_kind),
         _ssh_str(b"constructed-1"),       # key id
         _ssh_str(b"".join(_ssh_str(p) for p in principals)),
-        struct.pack(">Q", 0),             # valid after: always
-        struct.pack(">Q", 2 ** 64 - 1),   # valid before: forever
+        struct.pack(">Q", valid_after),
+        struct.pack(">Q", valid_before),
         _ssh_str(critical),
         _ssh_str(b""),                    # extensions
         _ssh_str(b""),                    # reserved
@@ -1113,7 +1114,8 @@ class TestSshCertificates(unittest.TestCase):
         self.assertEqual(assets[0]["signature_status"], "invalid")
 
     def test_malformed_and_unknown_critical_option(self):
-        truncated = _SSH_CERTS["user-cert"].rsplit(" ", 2)[0][:-40] + "\n"
+        kind, blob, _comment = _SSH_CERTS["user-cert"].split()
+        truncated = f"{kind} {blob[:-40]}" + "\n"
         assets, _ = inventory_text(truncated, "truncated.pub")
         self.assertEqual(assets, [])
         assets, _ = inventory_text(_constructed_cert(cert_kind=3), "x.pub")
@@ -1978,3 +1980,207 @@ class TestInventoryParentSkipDir(unittest.TestCase):
             report = inventory(root)
             self.assertEqual(report["files_scanned"], 1)
             self.assertEqual(report["summary"]["total"], 1, report)
+
+
+class TestSshOutOfRangeDatesIter49(unittest.TestCase):
+    """Issue #10 item 7: an SSH certificate whose uint64 validity
+    bound is outside the representable calendar range used to raise
+    OverflowError/ValueError and end the whole inventory. It is now
+    kept with its raw epoch and a note, validity is compared on the
+    epoch, and one bad line/file/stage cannot end the run."""
+
+    NOW = "2026-12-30T00:00:00Z"
+    NOW_EPOCH = 1798588800  # 2026-12-30T00:00:00Z
+
+    def _cert(self, **kw):
+        assets, _ = inventory_text(
+            _constructed_cert(**kw), "x.pub", now=self.NOW)
+        self.assertEqual(len(assets), 1, assets)
+        return assets[0]
+
+    def test_valid_before_beyond_time_t_kept_next_to_plain_key(self):
+        text = (_constructed_cert(valid_before=2 ** 64 - 2)
+                + _ssh_line("ssh-ed25519", [b"\x01" * 32]))
+        assets, _ = inventory_text(text, "tree", now=self.NOW)
+        self.assertEqual([a["kind"] for a in assets],
+                         ["ssh-certificate", "ssh-public-key"])
+        cert = assets[0]
+        self.assertEqual(cert["valid_before_epoch"], 2 ** 64 - 2)
+        self.assertNotIn("not_valid_after", cert)
+        self.assertTrue(any("valid_before epoch" in n
+                            for n in cert["certificate_notes"]),
+                        cert)
+        self.assertEqual(cert["validity_status"], "valid")
+        self.assertEqual(
+            cert["days_until_expiry"],
+            (2 ** 64 - 2 - self.NOW_EPOCH) // 86400)
+
+    def test_valid_after_beyond_calendar_is_not_yet_valid(self):
+        cert = self._cert(valid_after=2 ** 64 - 2)
+        self.assertNotIn("not_valid_before", cert)
+        self.assertTrue(any("valid_after epoch" in n
+                            for n in cert["certificate_notes"]), cert)
+        # The string bounds alone would have read this as valid.
+        self.assertEqual(cert["validity_status"], "not_yet_valid")
+
+    def test_year_10000_bound_kept_without_invented_date(self):
+        cert = self._cert(valid_before=253402300800)  # 10000-01-01
+        self.assertNotIn("not_valid_after", cert)
+        self.assertEqual(cert["validity_status"], "valid")
+
+    def test_epoch_boundaries_match_string_semantics(self):
+        cases = [
+            (self.NOW_EPOCH, self.NOW_EPOCH, "expiring", 0),
+            (0, self.NOW_EPOCH - 1, "expired", -1),
+            (self.NOW_EPOCH + 1, 2 ** 64 - 1, "not_yet_valid", None),
+            (0, self.NOW_EPOCH + 30 * 86400, "expiring", 30),
+            (0, self.NOW_EPOCH + 31 * 86400, "valid", 31),
+        ]
+        for after, before, status, days in cases:
+            cert = self._cert(valid_after=after, valid_before=before)
+            self.assertEqual(cert["validity_status"], status,
+                             (after, before, cert))
+            if days is None:
+                self.assertNotIn("days_until_expiry", cert)
+            else:
+                self.assertEqual(cert["days_until_expiry"], days)
+
+    def test_always_forever_still_unflagged_with_epochs_kept(self):
+        cert = self._cert()
+        self.assertEqual(
+            (cert["valid_after_epoch"], cert["valid_before_epoch"]),
+            (0, 2 ** 64 - 1))
+        self.assertNotIn("validity_status", cert)
+        self.assertNotIn("not_valid_before", cert)
+        self.assertNotIn("not_valid_after", cert)
+
+    def test_tree_with_bad_date_cert_and_plain_key_lists_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.pub").write_text(
+                _constructed_cert(valid_before=2 ** 64 - 2),
+                encoding="utf-8")
+            Path(tmp, "key.pub").write_text(
+                _ssh_line("ssh-ed25519", [b"\x02" * 32]),
+                encoding="utf-8")
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual(report["summary"]["total"], 2, report)
+        self.assertEqual(report["summary"]["files_failed"], [])
+        self.assertEqual(report["summary"]["malformed_ssh_lines"], {})
+        self.assertEqual(
+            report["summary"]["post_processing_failures"], [])
+        from pqc_lab.cbom import inventory_to_cbom
+        cbom = inventory_to_cbom(report,
+                                 timestamp="2026-12-30T00:00:00Z")
+        rendered = str(cbom)
+        self.assertNotIn("notValidAfter", rendered)
+
+    def test_one_bad_line_file_or_stage_cannot_end_run(self):
+        from unittest import mock
+        import pqc_lab.key_inventory as ki
+        stats = {}
+        with mock.patch.object(
+                ki, "_ssh_asset",
+                side_effect=OverflowError("boom")):
+            assets, _ = inventory_text(
+                _ssh_line("ssh-ed25519", [b"\x03" * 32]),
+                "x.pub", stats=stats)
+        self.assertEqual(assets, [])
+        self.assertEqual(stats["malformed_ssh_lines"],
+                         {"ssh-ed25519": 1})
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "key.pub").write_text(
+                _ssh_line("ssh-ed25519", [b"\x04" * 32]),
+                encoding="utf-8")
+            with mock.patch.object(
+                    ki, "parse_sshd_config",
+                    side_effect=ValueError("boom")):
+                report = inventory(tmp, now=self.NOW)
+            self.assertEqual(report["summary"]["total"], 1, report)
+            self.assertEqual(report["summary"]["files_failed"],
+                             ["key.pub"])
+            with mock.patch.object(
+                    ki, "link_chains",
+                    side_effect=OverflowError("boom")):
+                report = inventory(tmp, now=self.NOW)
+            self.assertEqual(report["summary"]["total"], 1, report)
+            self.assertEqual(
+                report["summary"]["post_processing_failures"],
+                ["link_chains"])
+
+    def test_krl_generated_out_of_range_keeps_krl(self):
+        header = (b"SSHKRL\n\x00"
+                  + struct.pack(">IQQQ", 1, 7, 2 ** 64 - 2, 0)
+                  + _ssh_str(b"") + _ssh_str(b"out-of-range"))
+        asset = parse_krl(header)
+        self.assertIsNotNone(asset)
+        self.assertEqual(asset["generated_epoch"], 2 ** 64 - 2)
+        self.assertNotIn("generated_date", asset)
+        self.assertTrue(any("generated epoch" in n
+                            for n in asset["krl_notes"]), asset)
+
+    def test_x509_bound_out_of_range_keeps_asset_pem_and_der(self):
+        # Adversarial review of iteration 49: GeneralizedTime
+        # 9999-12-31 with a -2359 zone overflows UTC conversion;
+        # the RSA asset must stay inventoried, bound omitted.
+        validity = _tlv(0x30, _tlv(0x18, b"20260101000000Z")
+                        + _tlv(0x18, b"99991231235959-2359"))
+        der = _cert_full(_spki("1.2.840.113549.1.1.1"),
+                         _tlv(0x30, b""), validity, _tlv(0x30, b""))
+        assets, _ = inventory_text(_pem("CERTIFICATE", der),
+                                   "cert.pem", now=self.NOW)
+        self.assertEqual(len(assets), 1, assets)
+        self.assertTrue(assets[0]["quantum_vulnerable"])
+        self.assertEqual(assets[0]["not_valid_before"],
+                         "2026-01-01T00:00:00Z")
+        self.assertNotIn("not_valid_after", assets[0])
+        self.assertTrue(assets[0]["validity_notes"], assets[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.der").write_bytes(der)
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual(report["summary"]["total"], 1, report)
+        self.assertEqual(report["summary"]["quantum_vulnerable"], 1)
+        self.assertEqual(report["summary"]["files_failed"], [])
+
+    def test_truncated_ssh_cert_line_counted_not_silent(self):
+        stats = {}
+        kind, blob, _comment = _SSH_CERTS["user-cert"].split()
+        truncated = f"{kind} {blob[:-40]}"
+        assets, _ = inventory_text(
+            truncated + "\n"
+            + _ssh_line("ssh-ed25519", [b"\x05" * 32]),
+            "tree", stats=stats)
+        self.assertEqual([a["kind"] for a in assets],
+                         ["ssh-public-key"])
+        self.assertEqual(
+            stats["malformed_ssh_lines"],
+            {"ssh-ed25519-cert-v01@openssh.com": 1})
+
+    def test_summary_counts_not_yet_valid_and_cbom_keeps_epoch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cert.pub").write_text(
+                _constructed_cert(valid_after=2 ** 64 - 2),
+                encoding="utf-8")
+            report = inventory(tmp, now=self.NOW)
+        self.assertEqual(
+            report["summary"]["ssh_certificates_not_yet_valid"], 1)
+        from pqc_lab.cbom import inventory_to_cbom
+        cbom = inventory_to_cbom(report,
+                                 timestamp="2026-12-30T00:00:00Z")
+        props = {p["name"]: p["value"]
+                 for c in cbom["components"]
+                 for p in c.get("properties", [])}
+        self.assertEqual(props["pqc-lab:valid-after-epoch"],
+                         str(2 ** 64 - 2))
+        self.assertEqual(props["pqc-lab:valid-before-epoch"],
+                         str(2 ** 64 - 1))
+
+    def test_reevaluation_clears_stale_verdict(self):
+        asset = {"kind": "ssh-certificate",
+                 "valid_after_epoch": 0,
+                 "valid_before_epoch": self.NOW_EPOCH - 1}
+        evaluate_validity(asset, self.NOW)
+        self.assertEqual(asset["validity_status"], "expired")
+        asset["valid_before_epoch"] = 2 ** 64 - 1
+        evaluate_validity(asset, self.NOW)
+        self.assertNotIn("validity_status", asset)
+        self.assertNotIn("days_until_expiry", asset)

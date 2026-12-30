@@ -385,4 +385,30 @@ Every iteration records, before implementation:
     pre-existing field names keep standard values, `*_floor` fields
     added, `--execution-gas` shows the binding branch, suite 206/206.
     Estimation model, not a live measurement; EIP-7976 not modeled).
-52. SSH certificate date handling (issue #10 item 7).
+52. ~~SSH certificate date handling (issue #10 item 7): a
+    well-formed certificate with an out-of-calendar-range uint64
+    validity bound raised OverflowError/ValueError and ended the
+    whole inventory.~~ Done 2026-12-30 (iteration 49; raw epochs
+    always kept, out-of-range bound noted with no invented date,
+    validity compared exactly on the epoch incl. not-yet-valid
+    starts beyond year 9999, KRL generated epoch same treatment,
+    per-line/per-file/per-stage guards counted/named in the
+    summary, suite 218/218. Issue #10 items 1-7 all done.)
+53. Exit code false-clean (adversarial review iteration 49):
+    `key_inventory` exits 0 when nothing quantum-vulnerable was
+    found even if `files_failed` / `malformed_*` /
+    `post_processing_failures` are non-empty, so a CI consumer can
+    read an incomplete inventory as clean. Metric: fixture with
+    only malformed inputs exits non-zero (or a distinct code),
+    clean tree still 0.
+54. Unbounded RSA/DSA exponent in signature verification
+    (adversarial review iteration 49): a crafted CA key with a
+    huge mpint exponent makes `pow(sig, e, n)` burn unbounded CPU
+    from a small file. Metric: exponent bit-length cap before
+    verify, oversized reads unverifiable/invalid, real keys
+    unaffected.
+55. Silent malformed KRL / unparseable DER files (adversarial
+    review iteration 49): `parse_krl -> None` and DER files that
+    do not parse leave no summary trace, unlike PEM/SSH lines
+    since iterations 43/49. Metric: counted in summary by kind,
+    valid files unaffected.

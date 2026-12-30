@@ -306,7 +306,14 @@ inventoried as certificates, embedded CRLs counted not parsed,
 signerInfos not evaluated). PEM labels without a parser and
 malformed handled-label blocks are counted by label in the summary
 (`unhandled_pem_labels` / `malformed_pem_blocks`), never silently
-dropped. DER-binary `.der`/`.cer`/`.crt`
+dropped. SSH certificate/KRL epochs outside the representable
+calendar range are kept as raw epochs (`valid_after_epoch` /
+`valid_before_epoch` / `generated_epoch`) with a note and no
+invented date, validity still compared exactly on the epoch; one
+malformed SSH line, file or cross-asset stage cannot end the
+inventory — each is counted/named in the summary
+(`malformed_ssh_lines` / `files_failed` /
+`post_processing_failures`). DER-binary `.der`/`.cer`/`.crt`
 files (one whole-file SEQUENCE only), OpenSSH public-key lines
 (`authorized_keys`, `*.pub`) and OpenSSH certificates
 (`*-cert-v01@openssh.com`, incl. `@cert-authority` known_hosts lines:
