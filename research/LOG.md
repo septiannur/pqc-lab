@@ -3,6 +3,38 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-30 — Iteration 47: tls_check hybrid-support second probe (issue #10 item 5)
+- Hypothesis: the first probe's X25519-only key share makes
+  key-share-preferring servers (draft-davidben-tls-key-share-
+  prediction-00) answer classical even when they support
+  X25519MLKEM768, so hybrid-capable endpoints read "classical".
+- Metric: scripted fake-server cases -- key-share-preferring hybrid
+  server reads supported_not_selected with the first verdict intact,
+  classical-only reads not_supported, hybrid-preferring opens exactly
+  one connection, a dead second probe is undetermined without losing
+  the first verdict; full suite.
+- Result: PASS -- when the first probe selects/requests no
+  standardized hybrid (and does not alert), a second probe on a new
+  connection (fresh CONNECT tunnel through a proxy) sends a
+  hybrid-only ClientHello: TLS 1.3 only, RFC 10024 hybrids only in
+  supported_groups, empty key_share vector (RFC 8446 4.2.8).
+  `hybrid_support` is selected_or_requested / supported_not_selected
+  / not_supported (handshake_failure/protocol_version alert, or a
+  non-hybrid group named -- including pre-standard 0x6399, which was
+  not offered and never counts) / undetermined (other alert, close,
+  parse failure, timeout; second-probe failures never raise).
+  group/post_quantum_hybrid keep describing the first selection;
+  exit 0 now also covers proven supported-not-selected, with the
+  distinction in JSON. Suite 194/194 (9 new).
+- Live check: cloudflare.com through the maintainer VM's egress
+  proxy answered HelloRetryRequest X25519MLKEM768 on the first probe
+  (selected_or_requested, no second connection, exit 0) -- that
+  measures the TLS-terminating proxy, not the origin (iterations
+  39/40), so the second-probe path is proven against scripted
+  servers only; a live key-share-preferring endpoint run from a
+  direct network is still wanted.
+- Evaluation: 2026-12-30, same run.
+
 ## 2026-12-30 — Iteration 46: scoring dedupe + saturation (issue #10 item 4)
 - Hypothesis: the readiness score misleads twice over — it floors
   at 0 from nine high findings (9 and 90 indistinguishable), and

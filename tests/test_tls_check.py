@@ -1,5 +1,8 @@
 import base64
+import contextlib
 import hashlib
+import io
+import json
 import shutil
 import socket
 import ssl
@@ -17,8 +20,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from pqc_lab import tls_check  # noqa: E402
 from pqc_lab.tls_check import (  # noqa: E402
     HRR_RANDOM, assess_peer_certificate, build_client_hello,
-    connect_via_proxy, hostname_matches_san, parse_server_record,
-    proxy_from_env, verify_terminator)
+    build_hybrid_only_client_hello, connect_via_proxy,
+    hostname_matches_san, parse_server_record, proxy_from_env,
+    verify_terminator)
 
 
 def server_record(group=None, share_len=0, hrr=False, tls13=True):
@@ -115,6 +119,8 @@ class TestTlsCheck(unittest.TestCase):
     def test_alert_and_truncation(self):
         alert = b"\x15\x03\x03\x00\x02\x02\x28"
         self.assertEqual(parse_server_record(alert)["outcome"], "alert")
+        with self.assertRaises(ValueError):
+            parse_server_record(b"\x15\x03\x03\x00\x01\x02")  # short alert
         with self.assertRaises(ValueError):
             parse_server_record(b"\x16\x03")
         with self.assertRaises(ValueError):
@@ -338,6 +344,274 @@ class TestTerminatorVerification(unittest.TestCase):
         self.assertTrue(peer["san_names_host"])
         self.assertIn("self_issued", peer["signals"])
         self.assertNotIn("san_does_not_name_host", peer["signals"])
+
+
+def alert_record(description=40, level=2):
+    return b"\x15\x03\x03\x00\x02" + bytes([level, description])
+
+
+def client_hello_extensions(record):
+    """Parse a ClientHello record into {extension_type: body}."""
+    assert record[0] == 0x16
+    length = struct.unpack(">H", record[3:5])[0]
+    handshake = record[5:5 + length]
+    assert handshake[0] == 1  # client_hello
+    body = handshake[4:]
+    pos = 2 + 32  # legacy_version + random
+    pos += 1 + body[pos]  # legacy_session_id
+    pos += 2 + struct.unpack(">H", body[pos:pos + 2])[0]  # cipher suites
+    pos += 1 + body[pos]  # compression methods
+    ext_total = struct.unpack(">H", body[pos:pos + 2])[0]
+    pos += 2
+    extensions = {}
+    end = pos + ext_total
+    while pos + 4 <= end:
+        ext_type, ext_len = struct.unpack(">HH", body[pos:pos + 4])
+        extensions[ext_type] = body[pos + 4:pos + 4 + ext_len]
+        pos += 4 + ext_len
+    assert pos == end
+    return extensions
+
+
+def offered_groups(extensions):
+    body = extensions[10]  # supported_groups
+    assert struct.unpack(">H", body[:2])[0] == len(body) - 2
+    return [struct.unpack(">H", body[i:i + 2])[0]
+            for i in range(2, len(body), 2)]
+
+
+def offered_versions(extensions):
+    body = extensions[43]  # supported_versions
+    assert body[0] == len(body) - 1
+    return [struct.unpack(">H", body[i:i + 2])[0]
+            for i in range(1, len(body), 2)]
+
+
+class FakeTlsServer:
+    """Scripted loopback server: one response (or close) per connection.
+
+    Records every ClientHello record received, in connection order, so
+    tests can assert how many connections the probe opened and what
+    each one offered.
+    """
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.hellos = []
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        try:
+            for response in self.responses:
+                conn, _ = self.sock.accept()
+                with conn:
+                    conn.settimeout(5)
+                    header = b""
+                    while len(header) < 5:
+                        chunk = conn.recv(5 - len(header))
+                        if not chunk:
+                            break
+                        header += chunk
+                    if len(header) < 5:
+                        self.hellos.append(header)
+                        continue
+                    length = struct.unpack(">H", header[3:5])[0]
+                    payload = b""
+                    while len(payload) < length:
+                        chunk = conn.recv(length - len(payload))
+                        if not chunk:
+                            break
+                        payload += chunk
+                    self.hellos.append(header + payload)
+                    if response is not None:  # None: close, no record
+                        conn.sendall(response)
+        except OSError:
+            pass
+        finally:
+            self.sock.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.thread.join(timeout=5)
+        self.sock.close()
+
+
+class TestHybridSupportSecondProbe(unittest.TestCase):
+    """Issue #10 item 5: key-share-preferring servers hid hybrid support."""
+
+    def probe(self, responses):
+        with FakeTlsServer(responses) as server:
+            result = tls_check.probe("127.0.0.1", server.port, timeout=5,
+                                     use_proxy=False)
+        return result, server
+
+    def test_key_share_preferring_hybrid_server(self):
+        # Connection 1 prefers the received X25519 share; connection 2
+        # (hybrid-only, empty key_share) reveals X25519MLKEM768 support.
+        result, server = self.probe([
+            server_record(group=0x001D, share_len=32),
+            server_record(group=0x11EC, hrr=True),
+        ])
+        self.assertEqual(len(server.hellos), 2)
+        self.assertEqual(result["group"], "x25519")  # first probe stands
+        self.assertFalse(result["post_quantum_hybrid"])
+        self.assertEqual(result["hybrid_support"], "supported_not_selected")
+        self.assertEqual(result["second_probe"]["outcome"],
+                         "hello_retry_request")
+        self.assertEqual(result["second_probe"]["group"], "X25519MLKEM768")
+        self.assertEqual(result["second_probe"]["group_codepoint"],
+                         "0x11ec")
+        self.assertIn("supported_not_selected", result["note"])
+        # Second ClientHello: hybrid groups only, TLS 1.3 only, empty
+        # client_shares vector.
+        extensions = client_hello_extensions(server.hellos[1])
+        self.assertEqual(offered_groups(extensions),
+                         [0x11EC, 0x11EB, 0x11ED])
+        self.assertEqual(offered_versions(extensions), [0x0304])
+        self.assertEqual(extensions[51], b"\x00\x00")  # empty key_share
+        self.assertIn(b"127.0.0.1", extensions[0])  # SNI kept
+
+    def test_classical_only_server_not_supported(self):
+        result, server = self.probe([
+            server_record(group=0x001D, share_len=32),
+            alert_record(40),  # handshake_failure
+        ])
+        self.assertEqual(len(server.hellos), 2)
+        self.assertEqual(result["group"], "x25519")
+        self.assertEqual(result["hybrid_support"], "not_supported")
+        self.assertEqual(result["second_probe"]["outcome"], "alert")
+        self.assertEqual(result["second_probe"]["alert_description"], 40)
+        self.assertIsNone(result["second_probe"]["group"])
+
+    def test_hybrid_preferring_server_single_connection(self):
+        result, server = self.probe([server_record(group=0x11EC, hrr=True)])
+        self.assertEqual(len(server.hellos), 1)
+        self.assertTrue(result["post_quantum_hybrid"])
+        self.assertEqual(result["hybrid_support"], "selected_or_requested")
+        self.assertIsNone(result["second_probe"])
+
+    def test_second_probe_close_is_undetermined_not_fatal(self):
+        result, server = self.probe([
+            server_record(group=0x001D, share_len=32),
+            None,  # second connection closes without a record
+        ])
+        self.assertEqual(len(server.hellos), 2)
+        self.assertEqual(result["group"], "x25519")  # first verdict kept
+        self.assertFalse(result["post_quantum_hybrid"])
+        self.assertEqual(result["hybrid_support"], "undetermined")
+        self.assertEqual(result["second_probe"]["outcome"], "error")
+        self.assertIn("closed", result["second_probe"]["error"])
+
+    def test_first_probe_alert_no_second_connection(self):
+        result, server = self.probe([alert_record(40)])
+        self.assertEqual(len(server.hellos), 1)
+        self.assertEqual(result["outcome"], "alert")
+        self.assertEqual(result["hybrid_support"], "undetermined")
+        self.assertIsNone(result["second_probe"])
+
+    def test_second_probe_pre_standard_hrr_not_supported(self):
+        # 0x6399 was not offered in the hybrid-only hello; naming it is
+        # noncompliant and never counts as standardized support.
+        result, _ = self.probe([
+            server_record(group=0x001D, share_len=32),
+            server_record(group=0x6399, hrr=True),
+        ])
+        self.assertEqual(result["hybrid_support"], "not_supported")
+        self.assertEqual(result["second_probe"]["group"],
+                         "X25519Kyber768Draft00")
+
+    def test_hybrid_only_hello_structure(self):
+        extensions = client_hello_extensions(
+            build_hybrid_only_client_hello("example.com"))
+        self.assertEqual(offered_groups(extensions),
+                         [0x11EC, 0x11EB, 0x11ED])
+        self.assertEqual(offered_versions(extensions), [0x0304])
+        self.assertEqual(extensions[51], b"\x00\x00")
+        self.assertIn(b"example.com", extensions[0])
+        # First-probe defaults unchanged: classical fallbacks, TLS 1.2
+        # offered, exactly one X25519 share.
+        first = client_hello_extensions(build_client_hello("example.com"))
+        self.assertEqual(offered_groups(first),
+                         [0x11EC, 0x11EB, 0x11ED, 0x001D, 0x0017, 0x0018])
+        self.assertEqual(offered_versions(first), [0x0304, 0x0303])
+        share = first[51]
+        self.assertEqual(struct.unpack(">H", share[:2])[0], 36)
+        self.assertEqual(struct.unpack(">HH", share[2:6]), (0x001D, 32))
+        self.assertEqual(len(share), 2 + 36)
+
+    def test_second_probe_opens_fresh_connect_tunnel(self):
+        # Through a proxy, each probe must CONNECT anew: reusing the
+        # first tunnel would send the hybrid-only hello to a server
+        # that already answered (and may have closed).
+        payloads = [server_record(group=0x001D, share_len=32),
+                    server_record(group=0x11EC, hrr=True)]
+        requests = []
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2)
+        port = listener.getsockname()[1]
+
+        def serve():
+            try:
+                for payload in payloads:
+                    conn, _ = listener.accept()
+                    with conn:
+                        conn.settimeout(5)
+                        request = b""
+                        while b"\r\n\r\n" not in request:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                break
+                            request += chunk
+                        requests.append(request)
+                        conn.sendall(b"HTTP/1.1 200 X\r\n\r\n")
+                        conn.recv(65536)  # swallow the ClientHello
+                        conn.sendall(payload)
+            except OSError:
+                pass
+            finally:
+                listener.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        env = {"https_proxy": f"http://127.0.0.1:{port}"}
+        original = tls_check.proxy_from_env
+        tls_check.proxy_from_env = lambda host: original(host, env)
+        try:
+            result = tls_check.probe("example.com", 443, timeout=5)
+        finally:
+            tls_check.proxy_from_env = original
+            thread.join(timeout=5)
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            self.assertTrue(request.startswith(
+                b"CONNECT example.com:443 HTTP/1.1\r\n"))
+        self.assertEqual(result["hybrid_support"], "supported_not_selected")
+        self.assertEqual(result["transport"], "http-connect-proxy")
+
+    def test_main_exit_zero_when_supported_not_selected(self):
+        with FakeTlsServer([
+                server_record(group=0x001D, share_len=32),
+                server_record(group=0x11EC, hrr=True)]) as server:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = tls_check.main(
+                    ["127.0.0.1", str(server.port), "--no-proxy",
+                     "--timeout", "5"])
+        self.assertEqual(code, 0)
+        printed = json.loads(out.getvalue())
+        self.assertEqual(printed["hybrid_support"],
+                         "supported_not_selected")
+        self.assertFalse(printed["post_quantum_hybrid"])
 
 
 if __name__ == "__main__":

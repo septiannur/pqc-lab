@@ -189,7 +189,9 @@ post the public key too.
 
 ```bash
 PYTHONPATH=src python3 -m pqc_lab.tls_check www.cloudflare.com
-# exit 0 = X25519MLKEM768 hybrid selected, 1 = classical, 2 = probe error
+# exit 0 = hybrid selected/requested OR proven supported-not-selected
+# (JSON hybrid_support says which), 1 = classical/no proven support,
+# 2 = probe error
 PYTHONPATH=src python3 -m pqc_lab.tls_check www.cloudflare.com --verify-peer
 # + terminator check: is the peer the origin or an intercepting proxy?
 ```
@@ -226,7 +228,24 @@ exit code is 1 even for a hybrid group. Live on the maintainer VM this
 flags its own egress proxy (`intercepting_terminator_proven`, minted
 401-byte leaf valid 1975–4096) while the hybrid group verdict itself
 stays unchanged; a local OpenSSL server falsification stays merely
-`suspicious_signals`, never "proven".
+`suspicious_signals`, never "proven". Iteration 47 closed a false
+negative (issue #10 item 5): some servers prefer the group whose key
+share they actually received over `supported_groups` order
+(draft-davidben-tls-key-share-prediction-00), so a hybrid-capable
+server could answer X25519 merely because that was the share sent.
+When the first probe does not select/request a standardized hybrid
+(and does not alert), a second probe on a new connection sends a
+hybrid-only ClientHello — TLS 1.3 only, only the RFC 10024 hybrids in
+`supported_groups`, empty `key_share` vector (RFC 8446 §4.2.8) — and
+a HelloRetryRequest naming a hybrid proves support the classical
+share had masked. `group`/`post_quantum_hybrid` still describe the
+first probe's selection; the new `hybrid_support` field
+(`selected_or_requested` / `supported_not_selected` /
+`not_supported` / `undetermined`) and `second_probe` detail carry the
+support verdict, and exit 0 now means hybrid selected/requested *or*
+proven supported-not-selected. `supported_not_selected` never claims
+the first session was hybrid: it means a client sending a hybrid key
+share should negotiate hybrid.
 
 ### 6. Key inventory — what public keys/certificates are actually here?
 
