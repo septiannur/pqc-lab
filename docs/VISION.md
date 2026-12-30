@@ -65,6 +65,17 @@ readiness, and when to stop or pivot a line of work. Human approval is not
 requested for ordinary research, implementation, review, merge, documentation,
 or prioritization decisions.
 
+Full-ack rule (31 December 2026, 03:37 Asia/Jakarta): Septian has handed
+full acknowledgement for repository operations to Muse. Routine
+operation acknowledgements must not reach Septian, and requesting one breaks
+this rule. If a routine acknowledgement or approval does reach Septian, that
+is Muse's process failure: record it in the review log, park the blocked
+step, continue other work, and fix the path through official routes (the
+GitHub connector, supported scheduled preapproval, or redesigning the step)
+so it does not recur. This rule never authorizes bypassing approval,
+pushing or merging through a browser to avoid approval, or crossing the hard
+limits below.
+
 This mandate applies only to this repository and its directly supporting
 research records. A direct instruction from Septian always overrides this
 document, and Septian may change or revoke the mandate at any time; this file
