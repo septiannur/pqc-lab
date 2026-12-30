@@ -2646,3 +2646,178 @@ class TestCrlSignatureMismatchIter50(unittest.TestCase):
         self.assertEqual(assets, [])
         self.assertEqual(stats["malformed_pem_blocks"],
                          {"X509 CRL": 1})
+
+
+class TestExitCodeFalseCleanIter51(unittest.TestCase):
+    """Backlog #53: incomplete inventory must not exit 0 (clean)."""
+
+    def _run(self, files):
+        import contextlib
+        import io
+        from pqc_lab.key_inventory import main
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = Path(tmp, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                else:
+                    path.write_text(content, encoding="utf-8")
+            report = inventory(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main([tmp])
+            return code, report["summary"], out.getvalue()
+
+    def test_malformed_only_subdir_exits_2(self):
+        code, summary, out = self._run(
+            {"sub/bad.pem": "-----BEGIN CERTIFICATE-----\n"
+                            "!!!not-base64!!!\n"
+                            "-----END CERTIFICATE-----\n"})
+        self.assertEqual(code, 2)
+        self.assertFalse(summary["inventory_complete"])
+        self.assertIn("malformed_pem_blocks",
+                      summary["incomplete_reasons"])
+        self.assertEqual(summary["exit_code"], 2)
+        self.assertEqual(summary["exit_reason"], "inventory_incomplete")
+        self.assertIn("exit_code=2", out)
+
+    def test_clean_pqc_tree_still_exits_0(self):
+        code, summary, _ = self._run(
+            {"key.pem": _pem("PUBLIC KEY",
+                             _spki("2.16.840.1.101.3.4.3.18",
+                                   b"\x02" * 1952))})
+        self.assertEqual(code, 0)
+        self.assertTrue(summary["inventory_complete"])
+        self.assertEqual(summary["incomplete_reasons"], [])
+        self.assertEqual(summary["exit_reason"],
+                         "no_quantum_vulnerable_assets_found")
+
+    def test_vulnerable_exits_1_and_wins_over_incomplete(self):
+        # Priority: 1 whenever vulnerable (unchanged from before
+        # iteration 51, so `== 1` consumers keep working); the
+        # incompleteness stays explicit in the summary fields.
+        code, summary, _ = self._run({
+            "key.pem": _pem("PUBLIC KEY", _spki("1.3.101.112")),
+            "bad.pem": "-----BEGIN CERTIFICATE-----\n@@@\n"
+                       "-----END CERTIFICATE-----\n"})
+        self.assertEqual(code, 1)
+        self.assertFalse(summary["inventory_complete"])
+        self.assertEqual(
+            summary["exit_reason"],
+            "quantum_vulnerable_found_and_inventory_incomplete")
+
+    def test_unhandled_label_only_exits_2(self):
+        code, summary, _ = self._run(
+            {"x.pem": _pem("FOO-BAR KEY", b"\x30\x00")})
+        self.assertEqual(code, 2)
+        self.assertIn("unhandled_pem_labels",
+                      summary["incomplete_reasons"])
+
+    def test_unknown_algorithm_only_exits_2(self):
+        code, summary, _ = self._run(
+            {"key.pem": _pem("PUBLIC KEY", _spki("1.2.3.4.5"))})
+        self.assertEqual(code, 2)
+        self.assertIn("unknown_assets", summary["incomplete_reasons"])
+
+    def test_private_only_tree_exits_0_by_design(self):
+        # Private blocks are counted, never parsed, by design; that
+        # alone is not incompleteness (documented in README). Exit 0
+        # makes no claim about the skipped block's algorithm.
+        code, summary, _ = self._run(
+            {"k.pem": _pem("PRIVATE KEY", b"\x30\x00")})
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["private_key_blocks_skipped"], 1)
+        self.assertTrue(summary["inventory_complete"])
+
+    def test_malformed_der_only_exits_2(self):
+        code, summary, _ = self._run({"bad.der": b"\x30\x03\x02\x01\x00\xff"})
+        self.assertEqual(code, 2)
+        self.assertIn("malformed_der_files",
+                      summary["incomplete_reasons"])
+
+    def test_every_incomplete_signal_counts(self):
+        from pqc_lab.key_inventory import exit_code_for_summary
+        base = {"quantum_vulnerable": 0, "unknown": 0,
+                "files_failed": [], "malformed_pem_blocks": {},
+                "malformed_der_files": {}, "malformed_ssh_lines": {},
+                "post_processing_failures": [],
+                "unhandled_pem_labels": {}}
+        self.assertEqual(exit_code_for_summary(base)[0], 0)
+        for field, value in (
+                ("files_failed", ["a.pem"]),
+                ("malformed_pem_blocks", {"CERTIFICATE": 2}),
+                ("malformed_der_files", {".der": 1}),
+                ("malformed_ssh_lines", {"ssh-rsa": 1}),
+                ("post_processing_failures", ["link_chains"]),
+                ("unhandled_pem_labels", {"FOO": 1}),
+                ("unknown", 1)):
+            with self.subTest(field=field):
+                summary = {**base, field: value}
+                code, complete, reasons, _ = \
+                    exit_code_for_summary(summary)
+                self.assertEqual(code, 2)
+                self.assertFalse(complete)
+                self.assertTrue(reasons)
+        # Nested counters summing to zero are not incomplete.
+        summary = {**base, "malformed_pem_blocks": {"CERTIFICATE": 0}}
+        self.assertEqual(exit_code_for_summary(summary)[0], 0)
+
+    def test_missing_target_exits_2_not_clean(self):
+        import contextlib
+        import io
+        from pqc_lab.key_inventory import main
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp, "no-such-tree"))
+            report = inventory(missing)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main([missing])
+        self.assertEqual(code, 2)
+        self.assertFalse(report["summary"]["inventory_complete"])
+        self.assertIn("target_not_found",
+                      report["summary"]["incomplete_reasons"])
+
+    def test_unreadable_file_is_named_and_exits_2(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "key.pem").write_text(
+                _pem("PUBLIC KEY",
+                     _spki("2.16.840.1.101.3.4.3.18", b"\x02" * 1952)),
+                encoding="utf-8")
+            with mock.patch.object(Path, "read_bytes",
+                                   side_effect=OSError("denied")):
+                report = inventory(tmp)
+        self.assertEqual(report["summary"]["files_failed"], ["key.pem"])
+        self.assertEqual(report["summary"]["exit_code"], 2)
+
+    def test_sshd_config_only_tree_exits_0(self):
+        # sshd-config/KRL assets carry quantum_vulnerable=None as
+        # not-applicable (not key material), not unknown algorithm.
+        code, summary, _ = self._run({"sshd_config": "Port 22\n"})
+        self.assertEqual(summary["unknown"], 1)
+        self.assertEqual(summary["unknown_algorithm_assets"], 0)
+        self.assertEqual(code, 0)
+
+    def test_operational_errors_exit_3_not_1(self):
+        import contextlib
+        import io
+        from pqc_lab.key_inventory import main
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "key.pem").write_text(
+                _pem("PUBLIC KEY",
+                     _spki("2.16.840.1.101.3.4.3.18", b"\x02" * 1952)),
+                encoding="utf-8")
+            for argv in ([tmp, "--now", "bogus"],
+                         [tmp, "--json", "/nonexistent-dir-xyz/x.json"]):
+                with self.subTest(argv=argv):
+                    err = io.StringIO()
+                    with contextlib.redirect_stdout(io.StringIO()), \
+                            contextlib.redirect_stderr(err):
+                        self.assertEqual(main(argv), 3)
+                    self.assertIn("error", err.getvalue())
+            # Usage errors are operational too, not incomplete (2).
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main([])
+            self.assertEqual(ctx.exception.code, 3)

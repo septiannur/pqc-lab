@@ -3,6 +3,57 @@
 Primary sources and dated findings. Newest first. Every entry: source,
 finding, implication for this repo.
 
+## 2026-12-31 — Iteration 51: exit-code false-clean (backlog #53)
+- Hypothesis: `key_inventory` exits 0 whenever nothing
+  quantum-vulnerable is found, even when inputs were malformed,
+  unhandled or failed, so CI can read an incomplete inventory as
+  clean.
+- Metric: malformed-only fixture exits non-zero (distinct code),
+  clean PQC tree still 0, vulnerable tree unchanged, full suite.
+- Result: PASS -- reproduced first (malformed CERTIFICATE block in
+  a subdirectory: `malformed_pem_blocks {CERTIFICATE: 1}`, exit 0;
+  10 new tests all failed before the fix). Exit contract now:
+  0 = nothing vulnerable AND inventory complete, 1 = vulnerable
+  found, 2 = nothing vulnerable but incomplete. Incomplete =
+  `files_failed` / `malformed_pem_blocks` / `malformed_der_files`
+  / `malformed_ssh_lines` / `post_processing_failures` /
+  `unhandled_pem_labels` non-empty, missing target
+  (`target_not_found`; a mistyped CI path previously rglobbed to
+  zero files and exited 0), unreadable files (previously skipped
+  silently, now named in `files_failed`), or assets whose quantum
+  vulnerability is unknown (unmapped OID could be classical;
+  unknown never reads clean -- this also means the unknown PKCS#7
+  container of backlog #58 now exits 2, though its inner
+  algorithms remain unevaluated). Priority when vulnerable AND
+  incomplete: exit stays 1, exactly as before, so `== 1`
+  consumers keep working and `!= 0` consumers are safe either
+  way; the only change is false 0 becoming 2. Summary gains
+  `inventory_complete`, `incomplete_reasons`, `exit_code`,
+  `exit_reason`, `target_not_found`; CLI prints them. Explicit
+  non-triggers, decided and tested: private-key blocks skipped by
+  design (counted; exit 0 claims nothing about their algorithm)
+  and expired/not-yet-valid/invalid findings on evaluated assets
+  (policy question, new backlog #60). Scanner checked for the
+  same pattern: it always exits 0 (0-file, unreadable skipped
+  silently, `unparsed_manifests`) -- new backlog #59, not folded
+  into this iteration; `tls_check` already returns 2 on
+  error/alert/inconclusive and `cbom` has no CLI. No standards
+  labels changed this iteration (Falcon/HQC status not
+  re-checked). Adversarial review before landing found and fixed two defects
+  in this iteration's own design: non-key assets (sshd-config,
+  ssh-krl) carry `quantum_vulnerable: null` as not-applicable and
+  must not trigger incomplete (new
+  `summary.unknown_algorithm_assets` excludes them; PKCS#7
+  containers still trigger, per #58), and operational CLI errors
+  (bad `--now`, unwritable `--json`) tracebacked to exit 1,
+  reading as "vulnerable" -- now exit 3, usage errors included.
+  The same review found pre-existing false-clean paths outside
+  #53's scope, backlogged with reproductions instead of folded
+  in: certificate signature algorithm not in the verdict plus
+  unchecked trailing DER (#61), and uncounted scope exclusions
+  (#62, beside #55/#56/#57). Suite 246/246 (12 new).
+- Evaluation: 2026-12-31, same run.
+
 ## 2026-12-30 — Iteration 50: DER-binary CRL/PKCS#7 + hyphenated PEM labels (backlog #47)
 - Hypothesis: DER-binary CRL/PKCS#7 files (`.crl`/`.p7b`/`.p7c`)
   and PEM labels outside `[A-Z0-9 ]` are invisible to the key
