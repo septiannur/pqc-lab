@@ -16,9 +16,18 @@ Certificates also yield subject/issuer names (rendered in DER order,
 can fill ``certificateProperties``), subjectAltName dNSNames, and --
 when a clock is supplied -- a validity status (``valid`` /
 ``expiring`` / ``expired`` / ``not_yet_valid``). DER-binary files are read
-only for ``.der``/``.cer``/``.crt`` names and only when one DER
-SEQUENCE consumes the whole file and parses as a certificate or SPKI,
-so random binaries and private-key DER are never guessed at.
+only for ``.der``/``.cer``/``.crt``/``.crl``/``.p7b``/``.p7c`` names and
+only when one DER SEQUENCE consumes the whole file and parses
+structurally as a certificate, PKCS#7 container, CRL or SPKI (in that
+order), so random binaries and private-key DER are never guessed at.
+PEM text in a DER-named file (a ``.crt`` holding PEM is common) still
+goes through the text path; a DER-named file that yields nothing
+recognised at all is counted per suffix in ``malformed_der_files``
+instead of passing silently. PEM labels are captured loosely
+(hyphens, lowercase, underscores) so unhandled labels are counted,
+never invisible; handled labels still match exactly, and a block
+whose END label differs from its BEGIN label is counted malformed
+without swallowing the next block.
 
 Certificates also carry a SHA-256 fingerprint and subject/authority
 key identifiers, and ``link_chains`` matches each issuer to the
@@ -248,8 +257,21 @@ _SSH_TYPES: dict[str, tuple[str, bool]] = {
     "ssh-xmss@openssh.com": ("XMSS", False),
 }
 
+# PEM block capture is deliberately looser than RFC 7468 section 3
+# (label = labelchar *(["-"/SP] labelchar)): hyphenated, lowercase
+# and underscore labels must be *counted* (unhandled / private-key
+# skipped), never invisible, while handled labels still match
+# exactly in inventory_text. The label must start and end with an
+# alphanumeric so the "-----" delimiter is unambiguous against a
+# hyphen inside the label. The body may not contain another BEGIN
+# line, so a block with a missing/mismatched END cannot swallow the
+# following block; the END label is captured separately and a
+# mismatch is counted malformed instead of matching silently.
+_PEM_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9 _-]*[A-Za-z0-9])?"
 _PEM_RE = re.compile(
-    r"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
+    r"-----BEGIN[ ]+(" + _PEM_LABEL + r")[ ]?-----"
+    r"((?:(?!-----BEGIN ).)*?)"
+    r"-----END[ ]+(" + _PEM_LABEL + r")[ ]?-----", re.S)
 
 # OpenSSH certificate type -> subject key type (PROTOCOL.certkeys).
 _SSH_CERT_TYPES: dict[str, str] = {
@@ -3146,22 +3168,53 @@ def _crl_asset(der: bytes) -> dict:
     signature algorithm decides -- classical True, standardized
     PQC False, unmapped OID unknown, never guessed. The signature
     itself is not verified here; no such claim is made.
+    ``thisUpdate`` is required (RFC 5280: not OPTIONAL), which also
+    keeps a PKCS#10 CSR -- same outer shape, attributes [0] where a
+    CRL carries thisUpdate -- from being read as a CRL when DER
+    files are identified structurally without a PEM label.
+
+    The inner ``tbsCertList.signature`` must be the same algorithm
+    identifier as the outer ``signatureAlgorithm`` (RFC 5280
+    sections 5.1.1.2 and 5.1.2.2: the outer field "MUST contain the
+    same algorithm identifier" as the inner one). The comparison
+    is over the whole ``AlgorithmIdentifier`` -- OID *and*
+    parameters, byte for byte as DER encodes them -- not the OID
+    alone: parameters are part of the identifier (RSA-PSS hash/MGF/
+    salt-length parameters identify a different signature scheme
+    under the same OID, and NULL-vs-absent is a different encoding
+    of the identifier, not the same one). A mismatch is malformed,
+    never classified by whichever side looks better: a CRL whose
+    inner signature is classical RSA but whose outer field claims
+    ML-DSA must not read post-quantum (adversarial review of
+    iteration 50). Conforming encoders emit the identical
+    identifier in both places (verified on the live OpenSSL CRL:
+    inner and outer both ``sha256WithRSAEncryption`` with NULL
+    parameters, byte-identical), so this rejects no valid CRL.
     """
     tag, content, end = _read_tlv(der, 0)
     if tag != 0x30 or end != len(der):
         raise ValueError("CRL is not one SEQUENCE")
-    parts = _children(content)
+    spans = _child_spans(content)
+    parts = [(t, c) for t, c, _raw in spans]
     if len(parts) != 3 or parts[0][0] != 0x30 or parts[1][0] != 0x30 \
             or parts[2][0] != 0x03:
         raise ValueError("not a CertificateList")
-    tbs = _children(parts[0][1])
+    tbs_spans = _child_spans(parts[0][1])
+    tbs = [(t, c) for t, c, _raw in tbs_spans]
     idx = 1 if tbs and tbs[0][0] == 0x02 else 0  # version, optional
     if len(tbs) < idx + 3 or tbs[idx][0] != 0x30 \
-            or tbs[idx + 1][0] != 0x30:
+            or tbs[idx + 1][0] != 0x30 \
+            or tbs[idx + 2][0] not in (0x17, 0x18):
         raise ValueError("malformed tbsCertList")
     sig_parts = _children(parts[1][1])
-    if not sig_parts or sig_parts[0][0] != 0x06:
+    if len(sig_parts) not in (1, 2) or sig_parts[0][0] != 0x06:
+        # AlgorithmIdentifier ::= SEQUENCE { algorithm OID,
+        # parameters ANY OPTIONAL }: one or two fields, OID first.
         raise ValueError("CRL without signature OID")
+    if tbs_spans[idx][2] != spans[1][2]:
+        raise ValueError(
+            "CRL tbsCertList.signature does not match outer "
+            "signatureAlgorithm (RFC 5280 sections 5.1.1.2/5.1.2.2)")
     sig_oid = _decode_oid(sig_parts[0][1])
     sig_name = _SIGNATURE_ALGORITHMS.get(
         sig_oid, _ALGORITHMS.get(sig_oid, (sig_oid,))[0])
@@ -3315,7 +3368,12 @@ def inventory_text(text: str, source: str, now=None,
     ``unhandled_pem_labels`` / ``malformed_pem_blocks``) when given,
     as are SSH lines of a known type that do not parse as that key
     (``malformed_ssh_lines``, by type), so absence is never
-    mistaken for a clean tree.
+    mistaken for a clean tree. Labels are captured loosely
+    (hyphens/lowercase/underscores) for counting; handled labels
+    match exactly, so e.g. a lowercase ``certificate`` block is
+    counted unhandled, not parsed. A block whose END label differs
+    from its BEGIN label is counted malformed under the BEGIN
+    label and never parsed.
     """
     assets: list[dict] = []
     private_skipped = 0
@@ -3325,10 +3383,21 @@ def inventory_text(text: str, source: str, now=None,
             counts = stats.setdefault(bucket, {})
             counts[label] = counts.get(label, 0) + 1
 
+    def is_private_label(label: str) -> bool:
+        # PRIVATE-KEY / private_key / RSA-PRIVATE-KEY variants are
+        # private material too: counted, never parsed. Separators
+        # and case are normalised for this check only; the label
+        # as written is what gets counted elsewhere.
+        return "PRIVATE KEY" in re.sub(r"[-_\s]+", " ", label).upper()
+
     for match in _PEM_RE.finditer(text):
         label, body = match.group(1).strip(), match.group(2)
-        if "PRIVATE KEY" in label:
+        end_label = match.group(3).strip()
+        if is_private_label(label) or is_private_label(end_label):
             private_skipped += 1
+            continue
+        if end_label != label:
+            count("malformed_pem_blocks", label)
             continue
         if label not in ("CERTIFICATE", "PUBLIC KEY",
                          "TRUSTED CERTIFICATE", "RSA PUBLIC KEY",
@@ -3406,31 +3475,73 @@ def inventory_text(text: str, source: str, now=None,
 
 
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
-_DER_SUFFIXES = {".der", ".cer", ".crt"}
+_DER_SUFFIXES = {".der", ".cer", ".crt", ".crl", ".p7b", ".p7c"}
+_PKCS7_SUFFIXES = {".p7b", ".p7c"}
 
 
-def _der_asset(raw: bytes) -> dict | None:
-    """One whole-file DER certificate/SPKI, or None (never a guess).
+def _der_assets(raw: bytes, suffix: str) -> list[dict]:
+    """Assets in one whole-file DER SEQUENCE, or [] (never a guess).
 
     Exact bytes first: a certificate's last signature byte may itself
     be a whitespace value (0x09/0x0A/0x20...), so blindly stripping
     would truncate real DER. Only if the exact bytes do not parse as
     one whole-file SEQUENCE are trailing-newline variants tried.
+
+    Parser order is certificate, PKCS#7, CRL, SPKI, chosen so no
+    shape is misread as another: a v1 certificate (serial INTEGER
+    first in the TBSCertificate) also fits the CRL outer shape, so
+    the certificate parser -- which requires an SPKI where a CRL
+    carries thisUpdate/revokedCertificates -- must win first; a CRL
+    never parses as a certificate (no SPKI at the certificate
+    position) and a PKCS#7 ContentInfo starts with an OID, where
+    certificate/CRL/SPKI all require a SEQUENCE first. A PKCS#10
+    CSR fits the CRL outer shape but carries attributes [0] where
+    RFC 5280 requires thisUpdate, so it is rejected, not read as a
+    CRL. Private-key DER (PKCS#8: INTEGER first) matches none of
+    the parsers and is never inventoried as an asset.
+
+    A PKCS#7 container with an unrecognised content-type OID is
+    accepted only on ``.p7b``/``.p7c`` names, where the suffix is
+    the same evidence a ``PKCS7`` PEM label gives; on a generic
+    ``.der`` name a bare ``SEQUENCE { OID, ... }`` (e.g. an
+    AlgorithmIdentifier) must not be guessed into a container.
+
+    Assets carry no ``pem_label``: a DER file has no PEM label, the
+    same convention DER certificates/SPKIs already followed.
     """
     for data in dict.fromkeys((raw, raw.rstrip(b"\r\n"), raw.strip())):
         try:
             tag, content, end = _read_tlv(data, 0)
-            if tag != 0x30 or end != len(data):
-                continue
-            try:
-                return _certificate_asset(data)
-            except (ValueError, OverflowError):
-                asset = _algorithm_of(content)
-                asset["kind"] = "public-key"
-                return asset
         except (ValueError, IndexError, OverflowError):
             continue
-    return None
+        if tag != 0x30 or end != len(data):
+            continue
+        try:
+            return [_certificate_asset(data)]
+        except (ValueError, IndexError, OverflowError):
+            pass
+        try:
+            found = _pkcs7_assets(data)
+            if suffix in _PKCS7_SUFFIXES or found[0]["content_type"] \
+                    in _PKCS7_CONTENT_TYPES.values():
+                for asset in found:
+                    asset.pop("pem_label", None)
+                return found
+        except (ValueError, IndexError, OverflowError):
+            pass
+        try:
+            asset = _crl_asset(data)
+            asset.pop("pem_label", None)
+            return [asset]
+        except (ValueError, IndexError, OverflowError):
+            pass
+        try:
+            asset = _algorithm_of(content)
+            asset["kind"] = "public-key"
+            return [asset]
+        except (ValueError, IndexError, OverflowError):
+            continue
+    return []
 
 
 def inventory(root: str | Path, now=None,
@@ -3449,6 +3560,7 @@ def inventory(root: str | Path, now=None,
     texts: dict[str, str] = {}
     private_skipped = 0
     pem_stats: dict = {}
+    malformed_der_files: dict[str, int] = {}
     files_scanned = 0
     files_failed: list[str] = []
     for path in paths:
@@ -3466,18 +3578,44 @@ def inventory(root: str | Path, now=None,
                     krl["file"] = source
                     assets.append(krl)
                 continue
-            if b"\x00" in raw[:4096]:
-                if path.suffix.lower() not in _DER_SUFFIXES:
-                    continue  # binary, and not a DER-named file: out of scope
+            suffix = path.suffix.lower()
+            if suffix in _DER_SUFFIXES:
+                # A DER-named file is always tried as DER, even
+                # when its first 4096 bytes hold no NUL (a small
+                # CRL/PKCS#7/SPKI may have none) -- the NUL test
+                # alone would route it to the text path and lose
+                # it silently.
                 files_scanned += 1
-                asset = _der_asset(raw)
-                if asset and asset.get("kind") == "certificate":
-                    evaluate_validity(asset, moment, expiring_within_days)
-                if asset:
-                    asset["file"] = source
-                    assets.append(asset)
-                continue
-            files_scanned += 1
+                found_der = _der_assets(raw, suffix)
+                if found_der:
+                    for asset in found_der:
+                        if asset.get("kind") == "certificate":
+                            evaluate_validity(
+                                asset, moment, expiring_within_days)
+                        asset["file"] = source
+                        assets.append(asset)
+                    continue
+                if b"\x00" in raw[:4096]:
+                    # Binary DER-named file that parses as nothing
+                    # inventoried (incl. private-key DER, which is
+                    # never parsed): counted per suffix, not silent.
+                    malformed_der_files[suffix] = \
+                        malformed_der_files.get(suffix, 0) + 1
+                    continue
+                # No DER parse and no binary marker: PEM text in a
+                # DER-named file (.crt/.cer/.crl/.p7b holding PEM)
+                # still goes through the text path below. If that
+                # recognises nothing at all, the file is counted
+                # malformed after the text pass.
+                recognised_before = (
+                    len(assets), private_skipped,
+                    sum(sum(c.values()) for c in pem_stats.values()))
+            elif b"\x00" in raw[:4096]:
+                continue  # binary, and not a DER-named file: out of scope
+            else:
+                recognised_before = None
+            if suffix not in _DER_SUFFIXES:
+                files_scanned += 1
             text = raw.decode("utf-8", "ignore")
             texts[source] = text
             found, skipped = inventory_text(
@@ -3488,6 +3626,11 @@ def inventory(root: str | Path, now=None,
             if sshd_cfg is not None:
                 assets.append(sshd_cfg)
             private_skipped += skipped
+            if recognised_before is not None and recognised_before == (
+                    len(assets), private_skipped,
+                    sum(sum(c.values()) for c in pem_stats.values())):
+                malformed_der_files[suffix] = \
+                    malformed_der_files.get(suffix, 0) + 1
         except (ValueError, OverflowError, IndexError,
                 UnicodeDecodeError):
             # One bad file must not end the whole inventory
@@ -3687,6 +3830,7 @@ def inventory(root: str | Path, now=None,
                         pem_stats.get("unhandled_pem_labels", {}),
                     "malformed_pem_blocks":
                         pem_stats.get("malformed_pem_blocks", {}),
+                    "malformed_der_files": malformed_der_files,
                     "malformed_ssh_lines":
                         pem_stats.get("malformed_ssh_lines", {}),
                     "files_failed": files_failed,
@@ -3735,13 +3879,31 @@ def inventory(root: str | Path, now=None,
                   "signature not verified here) blocks are "
                   "inventoried too, as are X509 CRL blocks "
                   "(signature algorithm decides, CRL signature not "
-                  "verified here), DH/EC PARAMETERS blocks (unmapped "
+                  "verified here; the inner tbsCertList.signature "
+                  "must equal the outer signatureAlgorithm as a "
+                  "whole AlgorithmIdentifier including parameters, "
+                  "RFC 5280 5.1.1.2, or the CRL is counted "
+                  "malformed, never classified by the outer OID "
+                  "alone), DH/EC PARAMETERS blocks (unmapped "
                   "EC curve OID stays unknown) and PKCS7 containers "
                   "(embedded signedData certificates inventoried as "
                   "certificates, embedded CRLs counted not parsed, "
-                  "signerInfos not evaluated). PEM labels without a "
-                  "parser and malformed handled-label blocks are "
-                  "counted by label in the summary "
+                  "signerInfos not evaluated). DER-binary "
+                  ".der/.cer/.crt/.crl/.p7b/.p7c files are "
+                  "inventoried by the same structural parsers "
+                  "(certificate, PKCS#7 container with embedded "
+                  "certificates, CRL, SPKI; no pem_label is "
+                  "invented for a DER file), PEM text in a "
+                  "DER-named file still goes through the text "
+                  "path, and a DER-named file that parses as "
+                  "nothing recognised -- including private-key "
+                  "DER, which is never parsed -- is counted per "
+                  "suffix in malformed_der_files. PEM labels "
+                  "without a parser (hyphenated/lowercase/"
+                  "underscore labels included; handled labels "
+                  "match exactly) and malformed handled-label "
+                  "blocks (including END label differing from "
+                  "BEGIN) are counted by label in the summary "
                   "(unhandled_pem_labels / malformed_pem_blocks), "
                   "never silently dropped. SSH certificate/KRL "
                   "epochs outside the representable calendar range "
