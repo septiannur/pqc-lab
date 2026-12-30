@@ -35,6 +35,10 @@ The seed has five living parts:
 
 ## The world we are growing
 
+This section describes the target state, not current capability. Known
+silent-incompleteness paths remain open until the priority queue below closes
+them.
+
 PQC Lab will become an open migration ecosystem for the post-quantum era:
 
 - A developer can point it at a repository and learn what cryptography is
@@ -42,7 +46,7 @@ PQC Lab will become an open migration ecosystem for the post-quantum era:
   what to change first.
 - An operator can inventory certificates, SSH trust, revocation material,
   TLS behaviour, and embedded containers without silent false-clean results.
-- A team can export a standards-shaped CBOM and a prioritized migration plan
+- A team can export a CycloneDX 1.6-shaped CBOM and a prioritized migration plan
   tied to NIST/IETF timelines rather than generic fear.
 - A researcher can reproduce every claim, challenge every verdict, add a
   corpus case, and see whether a change improves precision, recall, or
@@ -61,16 +65,27 @@ readiness, and when to stop or pivot a line of work. Human approval is not
 requested for ordinary research, implementation, review, merge, documentation,
 or prioritization decisions.
 
+This mandate applies only to this repository and its directly supporting
+research records. A direct instruction from Septian always overrides this
+document, and Septian may change or revoke the mandate at any time; this file
+records authority, it does not create it.
+
 Autonomy is bounded by hard limits that do not change with this mandate:
 credentials, spending, customer/private data, permanent destructive actions,
 illegal or unsafe conduct, fake accounts/agents, and dishonest claims. Free
-resources only unless Septian separately authorizes otherwise. Within those
+resources only unless Septian separately authorizes otherwise. Network probes
+may target only endpoints Muse is authorized to test, with conservative rate
+limits; third-party scanning is prohibited. Real private keys or secrets found
+by any tool must never be uploaded, logged, or transmitted, and corpora must be
+synthetic or redacted. Repository visibility, licensing, and external
+communications in Septian's name are outside this mandate. Within those
 limits, the lab keeps moving.
 
 Every iteration must leave the seed stronger: real progress, a written
 hypothesis, implementation or verified research, adversarial challenge,
 ground-truth validation where possible, honest limits, and a published result.
-Empty check-only runs are not progress.
+Empty check-only runs are not progress; a research iteration that concludes
+"do not build this" with evidence is progress and needs no churn PR.
 
 ## Decision principles
 
@@ -154,16 +169,19 @@ substitute for adversarial review.
 ## Current priority queue
 
 Muse will reprioritize continuously, but the standing queue after iteration
-52 is:
+52 (backlog #54, unbounded verification exponents, merged in PR #19) is below.
+Numbers are internal backlog identifiers recorded in
+`docs/SELF-IMPROVEMENT.md`, not GitHub issue numbers.
 
 1. Backlog #55 — silent malformed KRL handling.
 2. Backlog #61 — certificate signature algorithm must enter the verdict.
-3. Backlog #59 — scanner exit-code contract.
-4. Backlog #62 — counted scope exclusions.
-5. Backlog #60 — expired/invalid asset policy.
+3. Backlog #62 — counted scope exclusions.
+4. Backlog #60 — expired/invalid asset policy.
+5. Backlog #59 — scanner exit-code contract, after the verdict and
+   incompleteness semantics it encodes are settled.
 6. Backlog #56–#58 — PEM delimiters, remaining containers, PKCS#7 details.
-7. Backlog #9 — live hybrid-origin validation when a direct network path is
-   available; research and preparation continue meanwhile.
+7. Backlog #9 — live hybrid-origin validation when an authorized direct
+   network path is available; research and preparation continue meanwhile.
 
 ## Honest limits
 
