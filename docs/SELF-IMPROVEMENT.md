@@ -365,3 +365,14 @@ Every iteration records, before implementation:
     .md mentions capped at penalty 4/file with severity unchanged,
     score `round(100/(1+penalty/60))` — 1 high 83, 9 high 36,
     90 high 5 — formula + score_version 2 published in every report, executable manifests/scripts pattern-scanned, unparseable manifests fall back and are reported, documentation excluded from CBOM components, suite 185/185).
+50. ~~tls_check key-share-preference false negative (issue #10
+    item 5): the X25519-only key share made hybrid-capable,
+    key-share-preferring servers read "classical".~~ Done 2026-12-30
+    (iteration 47; hybrid-only second probe with empty key_share and
+    TLS 1.3 only when the first probe selects no standardized hybrid,
+    `hybrid_support`/`second_probe` fields, exit 0 covers proven
+    supported-not-selected, pre-standard group on the second probe
+    never counts, suite 194/194; live second-probe run from a direct
+    network still wanted -- maintainer VM measures its egress proxy).
+51. Web3 cost model EIP-7623 calldata floor (issue #10 item 6).
+52. SSH certificate date handling (issue #10 item 7).
